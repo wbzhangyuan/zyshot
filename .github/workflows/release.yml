@@ -392,8 +392,8 @@ jobs:
               exit 1
             fi
 
-            lipo -verify_arch "$lipo_arch" "$app/Contents/MacOS/zyshot"
-            lipo -verify_arch "$lipo_arch" "$app/Contents/MacOS/zyshot-translate"
+            lipo "$app/Contents/MacOS/zyshot" -verify_arch "$lipo_arch"
+            lipo "$app/Contents/MacOS/zyshot-translate" -verify_arch "$lipo_arch"
 
             signature_details="$(codesign -dv --verbose=4 "$app" 2>&1)"
             codesign --verify --deep --strict --verbose=2 "$app"
