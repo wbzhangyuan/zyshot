@@ -36,10 +36,22 @@ jobs:
         run: node --test tests/core.test.js tests/i18n.test.js tests/area.test.js tests/ocr.test.js tests/scroll.test.js
 
   build-windows:
-    name: Build Windows x64
+    name: Build Windows ${{ matrix.arch }} (NSIS)
     needs: validate-release
     timeout-minutes: 60
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            pe_machine: "0x8664"
+          - arch: arm64
+            runner: windows-11-arm
+            rust_target: aarch64-pc-windows-msvc
+            pe_machine: "0xAA64"
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -48,74 +60,86 @@ jobs:
           node-version: 22
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-${{ matrix.arch }}
 
       - name: Run frontend tests
         run: node --test tests/core.test.js tests/i18n.test.js tests/area.test.js tests/ocr.test.js tests/scroll.test.js
 
       - name: Run Rust tests
-        # Windows Server runners do not ship WinRT OCR language packs by default.
+        # Windows CI runners may not ship WinRT OCR language packs by default.
         run: cargo test --locked -- --skip vision_fixture
 
-      - name: Build release binary
-        run: cargo build --release --locked
+      - name: Build NSIS installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          npx --yes @tauri-apps/cli@2 build --ci --bundles nsis --target ${{ matrix.rust_target }} -- --locked
 
-      - name: Package and verify Windows portable archive
+      - name: Stage and verify Windows NSIS installer
         shell: pwsh
         env:
           APP_VERSION: ${{ needs.validate-release.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          EXPECTED_PE_MACHINE: ${{ matrix.pe_machine }}
         run: |
           $ErrorActionPreference = "Stop"
           $ver = $env:APP_VERSION
-          $exe = "target/release/zyshot.exe"
-          if (-not (Test-Path $exe)) {
-            throw "Missing release executable: $exe"
-          }
+          $arch = $env:TARGET_ARCH
+          $rustTarget = $env:RUST_TARGET
 
-          $stage = "target/zyshot-$ver-windows-x64"
-          if (Test-Path $stage) {
-            Remove-Item -Recurse -Force $stage
+          $exe = "target/$rustTarget/release/zyshot.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Missing compiled executable: $exe"
           }
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item $exe "$stage/zyshot.exe"
-          Copy-Item "LICENSE" "$stage/LICENSE"
-          Copy-Item "README.md" "$stage/README.md"
-          if (Test-Path "README.zh-CN.md") {
-            Copy-Item "README.zh-CN.md" "$stage/README.zh-CN.md"
+          $exeBytes = [System.IO.File]::ReadAllBytes($exe)
+          if ($exeBytes.Length -lt 1048576) {
+            throw "Executable looks unexpectedly small: $($exeBytes.Length) bytes"
+          }
+          if ($exeBytes[0] -ne 0x4D -or $exeBytes[1] -ne 0x5A) {
+            throw "Executable does not have a valid PE MZ header"
+          }
+          $peOffset = [BitConverter]::ToInt32($exeBytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($exeBytes, $peOffset + 4)
+          $expectedMachine = [Convert]::ToUInt16($env:EXPECTED_PE_MACHINE, 16)
+          if ($machine -ne $expectedMachine) {
+            throw ("Unexpected PE machine header in {0}: got 0x{1:X4}, expected 0x{2:X4}" -f $exe, $machine, $expectedMachine)
+          }
+          Write-Host ("Verified PE architecture for {0}: 0x{1:X4}" -f $exe, $machine)
+
+          $nsisDir = "target/$rustTarget/release/bundle/nsis"
+          $installers = @(Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -File -ErrorAction Stop)
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly 1 NSIS installer in $nsisDir, found $($installers.Count)"
           }
 
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          $zip = "dist/ZyShot-$ver-Windows-x64.zip"
-          Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+          $out = "dist/ZyShot-Setup-$ver-$arch.exe"
+          Copy-Item $installers[0].FullName $out -Force
 
-          $verifyDir = Join-Path $env:RUNNER_TEMP "zyshot-win-verify"
-          if (Test-Path $verifyDir) {
-            Remove-Item -Recurse -Force $verifyDir
+          $outInfo = Get-Item $out
+          if ($outInfo.Length -lt 1048576) {
+            throw "NSIS installer looks unexpectedly small: $($outInfo.Length) bytes"
           }
-          Expand-Archive -Path $zip -DestinationPath $verifyDir -Force
-          $extractedExe = Join-Path $verifyDir "zyshot.exe"
-          if (-not (Test-Path $extractedExe)) {
-            throw "Archive verification failed: zyshot.exe missing in $zip"
-          }
-          $fileInfo = Get-Item $extractedExe
-          if ($fileInfo.Length -lt 1048576) {
-            throw "Archive verification failed: zyshot.exe size looks unexpectedly small ($($fileInfo.Length) bytes)"
-          }
-          $header = [System.IO.File]::ReadAllBytes($extractedExe)[0..1]
+          $header = [System.IO.File]::ReadAllBytes($out)[0..1]
           if ($header[0] -ne 0x4D -or $header[1] -ne 0x5A) {
-            throw "Archive verification failed: zyshot.exe does not have a valid PE MZ header"
+            throw "NSIS installer does not have a valid PE MZ header: $out"
           }
-          Remove-Item -Recurse -Force $verifyDir
+          Write-Host "Staged and verified NSIS installer: $out ($($outInfo.Length) bytes)"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-installer
-          path: dist/ZyShot-*-Windows-x64.zip
+          name: windows-${{ matrix.arch }}-installer
+          path: dist/ZyShot-Setup-*-${{ matrix.arch }}.exe
           if-no-files-found: error
 
   build-macos:
-    name: Build macOS arm64
+    name: Build macOS (arm64 + x64 DMG)
     needs: validate-release
     timeout-minutes: 60
     runs-on: macos-latest
@@ -127,8 +151,12 @@ jobs:
           node-version: 22
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-dual-arch
 
       - name: Ensure Xcode with macOS 26+ SDK
         shell: bash
@@ -258,7 +286,7 @@ jobs:
 
           echo "mode=developer-id" >> "$GITHUB_OUTPUT"
 
-      - name: Build and package macOS DMG (Developer ID signed and notarized)
+      - name: Build and package macOS DMGs (Developer ID signed and notarized)
         if: steps.mac-signing.outputs.mode == 'developer-id'
         shell: bash
         env:
@@ -269,26 +297,32 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           set -euo pipefail
-          cargo fetch --locked
-          dmg="dist/ZyShot-${APP_VERSION}-macOS-arm64.dmg"
-          python3 scripts/package-macos.py --developer-id --keychain "$KEYCHAIN_PATH" --output "$dmg"
-          xcrun notarytool submit "$dmg" \
-            --key "$APPLE_API_KEY" \
-            --key-id "$APPLE_API_KEY_ID" \
-            --issuer "$APPLE_API_ISSUER" \
-            --wait
-          xcrun stapler staple "$dmg"
+          cargo fetch --locked --target aarch64-apple-darwin
+          cargo fetch --locked --target x86_64-apple-darwin
+          for arch in arm64 x64; do
+            dmg="dist/ZyShot-${APP_VERSION}-macOS-${arch}.dmg"
+            python3 scripts/package-macos.py --arch "$arch" --developer-id --keychain "$KEYCHAIN_PATH" --output "$dmg"
+            xcrun notarytool submit "$dmg" \
+              --key "$APPLE_API_KEY" \
+              --key-id "$APPLE_API_KEY_ID" \
+              --issuer "$APPLE_API_ISSUER" \
+              --wait
+            xcrun stapler staple "$dmg"
+          done
 
-      - name: Build and package macOS DMG (ad-hoc signed)
+      - name: Build and package macOS DMGs (ad-hoc signed)
         if: steps.mac-signing.outputs.mode == 'adhoc'
         shell: bash
         env:
           APP_VERSION: ${{ needs.validate-release.outputs.version }}
         run: |
           set -euo pipefail
-          cargo fetch --locked
-          dmg="dist/ZyShot-${APP_VERSION}-macOS-arm64.dmg"
-          python3 scripts/package-macos.py --adhoc --output "$dmg"
+          cargo fetch --locked --target aarch64-apple-darwin
+          cargo fetch --locked --target x86_64-apple-darwin
+          for arch in arm64 x64; do
+            dmg="dist/ZyShot-${APP_VERSION}-macOS-${arch}.dmg"
+            python3 scripts/package-macos.py --arch "$arch" --adhoc --output "$dmg"
+          done
 
       - name: Clean up macOS signing credentials
         if: ${{ always() && (steps.mac-signing.outputs.api_key_path != '' || steps.mac-signing.outputs.cert_path != '' || steps.mac-signing.outputs.keychain_path != '') }}
@@ -308,7 +342,7 @@ jobs:
             security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
           fi
 
-      - name: Verify macOS DMG and bundled app
+      - name: Verify macOS DMGs and bundled apps
         shell: bash
         env:
           APP_VERSION: ${{ needs.validate-release.outputs.version }}
@@ -316,16 +350,6 @@ jobs:
           EXPECTED_APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          dmg="dist/ZyShot-${APP_VERSION}-macOS-arm64.dmg"
-          if [[ ! -f "$dmg" ]]; then
-            echo "::error::Missing macOS DMG: $dmg"
-            exit 1
-          fi
-
-          hdiutil verify "$dmg"
-          if [[ "$SIGNING_MODE" == "developer-id" ]]; then
-            xcrun stapler validate "$dmg"
-          fi
 
           active_mount=""
           cleanup_mount() {
@@ -336,42 +360,61 @@ jobs:
           }
           trap cleanup_mount EXIT
 
-          active_mount="$RUNNER_TEMP/zyshot-dmg-verify"
-          mkdir -p "$active_mount"
-          hdiutil attach -readonly -nobrowse -mountpoint "$active_mount" "$dmg"
+          for arch in arm64 x64; do
+            if [[ "$arch" == "arm64" ]]; then
+              lipo_arch="arm64"
+            else
+              lipo_arch="x86_64"
+            fi
 
-          app="$active_mount/指影截图.app"
-          if [[ ! -d "$app" ]]; then
-            echo "::error::Bundled app missing inside DMG: $app"
-            exit 1
-          fi
-          if [[ ! -L "$active_mount/Applications" ]]; then
-            echo "::error::Applications symlink missing inside DMG"
-            exit 1
-          fi
+            dmg="dist/ZyShot-${APP_VERSION}-macOS-${arch}.dmg"
+            if [[ ! -f "$dmg" ]]; then
+              echo "::error::Missing macOS DMG: $dmg"
+              exit 1
+            fi
 
-          lipo -verify_arch arm64 "$app/Contents/MacOS/zyshot"
-          lipo -verify_arch arm64 "$app/Contents/MacOS/zyshot-translate"
+            hdiutil verify "$dmg"
+            if [[ "$SIGNING_MODE" == "developer-id" ]]; then
+              xcrun stapler validate "$dmg"
+            fi
 
-          signature_details="$(codesign -dv --verbose=4 "$app" 2>&1)"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          if [[ "$SIGNING_MODE" == "developer-id" ]]; then
-            grep -Eq "^Authority=Developer ID Application: .+ \($EXPECTED_APPLE_TEAM_ID\)$" <<<"$signature_details"
-            grep -Eq "flags=.*\(runtime\)" <<<"$signature_details"
-            grep -Fxq "TeamIdentifier=$EXPECTED_APPLE_TEAM_ID" <<<"$signature_details"
-            spctl --assess --type execute --verbose=4 "$app"
-          else
-            grep -q "Signature=adhoc" <<<"$signature_details"
-          fi
+            active_mount="$RUNNER_TEMP/zyshot-dmg-verify-$arch"
+            mkdir -p "$active_mount"
+            hdiutil attach -readonly -nobrowse -mountpoint "$active_mount" "$dmg"
 
-          hdiutil detach "$active_mount"
-          rmdir "$active_mount"
-          active_mount=""
+            app="$active_mount/指影截图.app"
+            if [[ ! -d "$app" ]]; then
+              echo "::error::Bundled app missing inside DMG: $app"
+              exit 1
+            fi
+            if [[ ! -L "$active_mount/Applications" ]]; then
+              echo "::error::Applications symlink missing inside DMG ($arch)"
+              exit 1
+            fi
+
+            lipo -verify_arch "$lipo_arch" "$app/Contents/MacOS/zyshot"
+            lipo -verify_arch "$lipo_arch" "$app/Contents/MacOS/zyshot-translate"
+
+            signature_details="$(codesign -dv --verbose=4 "$app" 2>&1)"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            if [[ "$SIGNING_MODE" == "developer-id" ]]; then
+              grep -Eq "^Authority=Developer ID Application: .+ \($EXPECTED_APPLE_TEAM_ID\)$" <<<"$signature_details"
+              grep -Eq "flags=.*\(runtime\)" <<<"$signature_details"
+              grep -Fxq "TeamIdentifier=$EXPECTED_APPLE_TEAM_ID" <<<"$signature_details"
+              spctl --assess --type execute --verbose=4 "$app"
+            else
+              grep -q "Signature=adhoc" <<<"$signature_details"
+            fi
+
+            hdiutil detach "$active_mount"
+            rmdir "$active_mount"
+            active_mount=""
+          done
 
       - uses: actions/upload-artifact@v4
         with:
           name: macos-installer
-          path: dist/ZyShot-*-macOS-arm64.dmg
+          path: dist/ZyShot-*-macOS-*.dmg
           if-no-files-found: error
 
   release:
@@ -399,9 +442,13 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          for filename in \
-            "ZyShot-${APP_VERSION}-macOS-arm64.dmg" \
-            "ZyShot-${APP_VERSION}-Windows-x64.zip"; do
+          required_files=(
+            "ZyShot-${APP_VERSION}-macOS-arm64.dmg"
+            "ZyShot-${APP_VERSION}-macOS-x64.dmg"
+            "ZyShot-Setup-${APP_VERSION}-x64.exe"
+            "ZyShot-Setup-${APP_VERSION}-arm64.exe"
+          )
+          for filename in "${required_files[@]}"; do
             if [[ ! -s "artifacts/$filename" ]]; then
               echo "::error::Missing or empty required release file: artifacts/$filename"
               exit 1
@@ -410,7 +457,7 @@ jobs:
 
           (
             cd artifacts
-            sha256sum "ZyShot-${APP_VERSION}-macOS-arm64.dmg" "ZyShot-${APP_VERSION}-Windows-x64.zip" > SHA256SUMS.txt
+            sha256sum "${required_files[@]}" > SHA256SUMS.txt
           )
           cat artifacts/SHA256SUMS.txt
 

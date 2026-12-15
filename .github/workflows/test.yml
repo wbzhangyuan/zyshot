@@ -24,6 +24,7 @@ jobs:
         os:
           - macos-latest
           - windows-latest
+          - windows-11-arm
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -73,5 +74,5 @@ jobs:
 
       - name: Run Rust tests (Windows)
         if: runner.os == 'Windows'
-        # Windows Server runners do not ship WinRT OCR language packs by default.
+        # Windows Server / CI runners may not ship WinRT OCR language packs by default.
         run: cargo test --locked -- --skip vision_fixture

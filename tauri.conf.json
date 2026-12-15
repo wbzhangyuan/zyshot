@@ -1,6 +1,6 @@
 {
   "productName": "指影截图",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "identifier": "io.github.wbzhangyuan.zyshot",
   "build": {
     "frontendDist": "ui"
@@ -33,6 +33,18 @@
     ],
     "macOS": {
       "minimumSystemVersion": "14.0"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "both",
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
     }
   }
 }

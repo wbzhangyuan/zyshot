@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成本机 Apple Silicon 安装包。运行 python3 scripts/package-macos.py。
+"""生成 macOS (arm64 / x64) 安装包。运行 python3 scripts/package-macos.py [--arch arm64|x64]。
 签名指纹固定在当前用户的应用支持目录。缺少原证书时停止，禁止回退临时签名。
 """
 import argparse
@@ -63,8 +63,14 @@ def identity(adhoc=False, developer_id=False, keychain=None):
     return pin
 
 
+ARCH_SPECS = {
+    'arm64': ('aarch64-apple-darwin', 'arm64'),
+    'x64': ('x86_64-apple-darwin', 'x86_64'),
+}
+
+
 def parse_args(argv):
-    parser = argparse.ArgumentParser(description='Build and package ZyShot macOS arm64 DMG.')
+    parser = argparse.ArgumentParser(description='Build and package ZyShot macOS (arm64/x64) DMG.')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--adhoc', action='store_true', help='Use ad-hoc signature (-).')
     mode.add_argument(
@@ -72,15 +78,25 @@ def parse_args(argv):
         action='store_true',
         help='Sign with Apple Developer ID Application (hardened runtime + timestamp).',
     )
+    parser.add_argument(
+        '--arch',
+        choices=sorted(ARCH_SPECS.keys()),
+        default='arm64',
+        help='Target macOS architecture (default: arm64).',
+    )
     parser.add_argument('--keychain', help='Explicit keychain path for Developer ID lookup/signing.')
     parser.add_argument('--output', help='Copy the resulting DMG to this output path.')
     return parser.parse_args(argv)
 
 
 def main():
-    if platform.system() != 'Darwin' or platform.machine() != 'arm64':
-        raise SystemExit('仅支持 Apple Silicon Mac')
+    if platform.system() != 'Darwin':
+        raise SystemExit('仅支持在 macOS 上构建 DMG')
     args = parse_args(sys.argv[1:])
+    arch = args.arch
+    rust_target, lipo_arch = ARCH_SPECS[arch]
+    host_lipo_arch = 'arm64' if platform.machine() == 'arm64' else 'x86_64'
+    use_explicit_target = (lipo_arch != host_lipo_arch)
     adhoc = args.adhoc
     developer_id = args.developer_id
     keychain = args.keychain
@@ -94,12 +110,16 @@ def main():
     binary = package['name']
     if config['identifier'] != APP_ID or package['version'] != version:
         raise SystemExit('应用标识或版本与打包配置不一致')
-    run('cargo', 'build', '--release', '--offline', '--locked')
+    build_cmd = ['cargo', 'build', '--release', '--offline', '--locked']
+    if use_explicit_target:
+        build_cmd.extend(['--target', rust_target])
+    run(*build_cmd)
     target = Path(meta['target_directory'])
-    release = target / 'release'
-    run('lipo', '-verify_arch', 'arm64', release / binary)
+    release = (target / rust_target / 'release') if use_explicit_target else (target / 'release')
+    run('lipo', '-verify_arch', lipo_arch, release / binary)
+    run('lipo', '-verify_arch', lipo_arch, release / 'zyshot-translate')
     # 独立构建目录，保留旧包供升级验证，避免旧资源混入。
-    stage = Path(tempfile.mkdtemp(prefix=f'macos-{version}-', dir=target))
+    stage = Path(tempfile.mkdtemp(prefix=f'macos-{arch}-{version}-', dir=target))
     volume = stage / 'volume'
     app = volume / (name + '.app')
     contents = app / 'Contents'
@@ -134,7 +154,7 @@ def main():
         if 'designated => ' + requirement not in text('codesign', '-d', '-r-', app).splitlines():
             raise SystemExit('签名要求变动，请先验证升级兼容性')
     (volume / 'Applications').symlink_to('/Applications')
-    dmg = stage / f'{name}-{version}-macOS-arm64.dmg'
+    dmg = stage / f'{name}-{version}-macOS-{arch}.dmg'
     run('hdiutil', 'create', '-volname', name, '-format', 'UDZO', '-fs', 'HFS+',
         '-srcfolder', volume, dmg)
     run('codesign', '--sign', sign_id, *sign_dmg_args, dmg)

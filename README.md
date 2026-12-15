@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A lightweight, local-first desktop screenshot, screen pinning, native OCR text selection, and offline English-to-Chinese translation tool for **macOS (Apple Silicon)** and **Windows (x64)**, built with Tauri 2, Rust, and HTML5 Canvas.
+A lightweight, local-first desktop screenshot, screen pinning, native OCR text selection, and offline English-to-Chinese translation tool for **macOS (Apple Silicon & Intel)** and **Windows (x64 & ARM64)**, built with Tauri 2, Rust, and HTML5 Canvas.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/wbzhangyuan/zyshot)](https://github.com/wbzhangyuan/zyshot/releases)
@@ -38,13 +38,13 @@ A lightweight, local-first desktop screenshot, screen pinning, native OCR text s
 
 Download prebuilt binaries from [GitHub Releases](https://github.com/wbzhangyuan/zyshot/releases):
 
-- **macOS (Apple Silicon, macOS 14.0+)**: Download `ZyShot-*-macOS-arm64.dmg` and drag `指影截图.app` into `/Applications`.
+- **macOS (Apple Silicon & Intel, macOS 14.0+)**: Download `ZyShot-*-macOS-arm64.dmg` (Apple Silicon) or `ZyShot-*-macOS-x64.dmg` (Intel) and drag `指影截图.app` into `/Applications`.
   - If macOS warns that the app cannot be verified (unsigned/unnotarized open-source build), clear the quarantine attribute and reopen:
     ```bash
     xattr -cr /Applications/指影截图.app
     ```
   - On first capture, grant Screen Recording permission under **System Settings → Privacy & Security → Screen & System Audio Recording**.
-- **Windows (x64, Windows 10/11)**: Download `ZyShot-*-Windows-x64.zip`, extract it, and run `zyshot.exe` (offline sentence translation requires the Microsoft Visual C++ x64 Redistributable).
+- **Windows (x64 & ARM64, Windows 10/11)**: Download `ZyShot-Setup-*-x64.exe` or `ZyShot-Setup-*-arm64.exe` and run the installer (offline sentence translation requires the matching Microsoft Visual C++ Redistributable).
 
 ---
 
@@ -53,8 +53,8 @@ Download prebuilt binaries from [GitHub Releases](https://github.com/wbzhangyuan
 - **Desktop host & native bridges**: Tauri 2, Rust (Objective-C / Swift bindings for ScreenCaptureKit, Vision, and Apple Translation on macOS; `windows-rs` for GDI, WinRT OCR, and local inference on Windows).
 - **UI & canvas editor**: Plain HTML, CSS, JavaScript, and HTML5 Canvas with zero heavy frontend frameworks.
 - **System requirements**:
-  - macOS: Apple Silicon, macOS 14.0+ (sentence translation requires macOS 26+ with English & Simplified Chinese system translation languages downloaded).
-  - Windows: Windows 10/11 x64 (offline sentence translation requires Microsoft Visual C++ x64 Redistributable).
+  - macOS: Apple Silicon or Intel, macOS 14.0+ (sentence translation requires macOS 26+ with English & Simplified Chinese system translation languages downloaded).
+  - Windows: Windows 10/11 x64 or ARM64 (offline sentence translation requires the Microsoft Visual C++ Redistributable).
 
 ---
 
@@ -86,8 +86,13 @@ cargo build
 # Release build
 cargo build --release
 
-# macOS Apple Silicon DMG package (ad-hoc signed for local/community builds)
-python3 scripts/package-macos.py --adhoc
+# macOS DMG package (arm64 or x64, ad-hoc signed for local/community builds)
+python3 scripts/package-macos.py --arch arm64 --adhoc
+python3 scripts/package-macos.py --arch x64 --adhoc
+
+# Windows NSIS installer (x64 or arm64)
+npx @tauri-apps/cli@2 build --bundles nsis --target x86_64-pc-windows-msvc -- --locked
+npx @tauri-apps/cli@2 build --bundles nsis --target aarch64-pc-windows-msvc -- --locked
 ```
 
 > To package with a persistent local signing certificate on macOS, set `ZYSHOT_SIGN_CERT` and `ZYSHOT_SIGN_IDENTITY` or place your certificate SHA-1 fingerprint in `~/Library/Application Support/io.github.wbzhangyuan.zyshot/signing.sha1`.

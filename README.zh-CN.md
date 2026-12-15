@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-基于 Tauri 2 + Rust + Canvas 构建的轻量级跨平台桌面截图、贴图、本地 OCR 与离线英译中工具，支持 **macOS (Apple Silicon)** 与 **Windows (x64)**。
+基于 Tauri 2 + Rust + Canvas 构建的轻量级跨平台桌面截图、贴图、本地 OCR 与离线英译中工具，支持 **macOS (Apple Silicon / Intel)** 与 **Windows (x64 / ARM64)**。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/wbzhangyuan/zyshot)](https://github.com/wbzhangyuan/zyshot/releases)
@@ -38,13 +38,13 @@
 
 前往 [GitHub Releases](https://github.com/wbzhangyuan/zyshot/releases) 下载对应平台的预编译版本：
 
-- **macOS (Apple Silicon, macOS 14.0+)**：下载 `ZyShot-*-macOS-arm64.dmg` 镜像，将 `指影截图.app` 拖入「应用程序」即可。
+- **macOS (Apple Silicon / Intel, macOS 14.0+)**：按芯片下载 `ZyShot-*-macOS-arm64.dmg`（Apple Silicon）或 `ZyShot-*-macOS-x64.dmg`（Intel）镜像，将 `指影截图.app` 拖入「应用程序」即可。
   - 若首次打开时系统提示“无法验证开发者”或“应用已损坏”（未经过 Apple Developer 公证的开源安装包常见提示），可在终端运行以下命令后重新打开：
     ```bash
     xattr -cr /Applications/指影截图.app
     ```
   - 首次截屏需在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中勾选允许指影截图。
-- **Windows (x64, Windows 10/11)**：下载 `ZyShot-*-Windows-x64.zip` 压缩包，解压后运行 `zyshot.exe`（离线整句翻译需安装 Microsoft Visual C++ x64 运行库）。
+- **Windows (x64 / ARM64, Windows 10/11)**：按架构下载 `ZyShot-Setup-*-x64.exe` 或 `ZyShot-Setup-*-arm64.exe` 安装程序，双击按向导安装即可（离线整句翻译需安装对应架构的 Microsoft Visual C++ 运行库）。
 
 ---
 
@@ -53,8 +53,8 @@
 - **桌面宿主与原生桥接**：Tauri 2、Rust（macOS 通过 Objective-C / Swift 调用 ScreenCaptureKit、Vision、Translation；Windows 通过 `windows-rs` 调用 GDI、WinRT OCR 与本地推理进程）
 - **界面与画布编辑**：原生 HTML / CSS / JavaScript + HTML5 Canvas（零重型前端框架依赖）
 - **系统要求**：
-  - macOS：Apple Silicon，macOS 14.0+（整句本地翻译需 macOS 26+ 并下载系统英中翻译语言包）
-  - Windows：Windows 10/11 x64（本地整句翻译需 Microsoft Visual C++ x64 运行库）
+  - macOS：Apple Silicon 或 Intel，macOS 14.0+（整句本地翻译需 macOS 26+ 并下载系统英中翻译语言包）
+  - Windows：Windows 10/11 x64 或 ARM64（本地整句翻译需 Microsoft Visual C++ 运行库）
 
 ---
 
@@ -86,8 +86,13 @@ cargo build
 # 发布构建
 cargo build --release
 
-# macOS Apple Silicon 打包（社区本地体验可用 --adhoc 临时签名）
-python3 scripts/package-macos.py --adhoc
+# macOS DMG 打包（支持 arm64 / x64，社区本地体验可用 --adhoc 临时签名）
+python3 scripts/package-macos.py --arch arm64 --adhoc
+python3 scripts/package-macos.py --arch x64 --adhoc
+
+# Windows NSIS 安装包构建（支持 x64 / arm64）
+npx @tauri-apps/cli@2 build --bundles nsis --target x86_64-pc-windows-msvc -- --locked
+npx @tauri-apps/cli@2 build --bundles nsis --target aarch64-pc-windows-msvc -- --locked
 ```
 
 > 若使用本机固定签名证书，可通过 `ZYSHOT_SIGN_CERT` 与 `ZYSHOT_SIGN_IDENTITY` 环境变量或 `~/Library/Application Support/io.github.wbzhangyuan.zyshot/signing.sha1` 指定签名身份。
