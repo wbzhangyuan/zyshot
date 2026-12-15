@@ -1,0 +1,74 @@
+# 指影截图 / ZyShot
+
+基于 Tauri 2 + Rust + Canvas 构建的轻量级跨平台桌面截图、贴图、本地 OCR 与离线英译中工具，支持 macOS (Apple Silicon) 与 Windows (x64)。
+
+> Lightweight, local-first desktop screenshot, screen pinning, OCR text selection, and offline English-to-Chinese translation utility built with Tauri 2, Rust, and Canvas.
+
+---
+
+## 核心功能
+
+- **区域截图与快捷标注**：自定义全局快捷键一键截屏，支持矩形、椭圆、箭头、序号与文字标注，双击选区可快速复制并退出。
+- **滚动长截图**：实时拼接滚动内容，在选区旁直接预览，减少滚动条与侧栏干扰。
+- **桌面悬浮贴图**：将截图或剪贴板图片置顶悬浮在屏幕前方，支持滚轮缩放与右键菜单。
+- **精准本地 OCR 选字**：直接在截图或贴图上像网页一样逐字符拖选并复制文字（macOS 使用系统 Vision 框架，Windows 使用系统 WinRT Media OCR）。
+- **完全离线英译中**：
+  - **本地词典**：内置基于 ECDICT 构建的离线词典，单词即选即查；
+  - **句子 / 区域 / 整张贴图翻译**：macOS 26+ 调用本机 Apple Translation；Windows 支持按需下载本地翻译模型（Tencent HY-MT1.5 + llama.cpp）离线推理；
+  - **本地隐私**：截图内容、识别文字与译文均在本机处理，不上传第三方云端服务器。
+
+---
+
+## 技术栈
+
+- **桌面宿主与原生桥接**：Tauri 2、Rust（macOS 通过 Objective-C / Swift 调用 ScreenCaptureKit、Vision、Translation；Windows 通过 `windows-rs` 调用 GDI、WinRT OCR 与本地推理进程）
+- **界面与画布编辑**：原生 HTML / CSS / JavaScript + HTML5 Canvas（零重型前端框架依赖）
+- **系统要求**：
+  - macOS：Apple Silicon，macOS 14.0+（整句本地翻译需 macOS 26+ 并下载系统英中翻译语言包）
+  - Windows：Windows 10/11 x64（本地整句翻译需 Microsoft Visual C++ x64 运行库）
+
+---
+
+## 本地开发与构建
+
+### 环境依赖
+
+- Rust 工具链（`cargo` / `rustc`）
+- Node.js（运行单元测试）
+- macOS：Xcode Command Line Tools（`swiftc`、`clang`、`codesign`）
+- Windows：MSVC Build Tools + WebView2
+
+### 运行测试
+
+```bash
+# Rust 单元测试
+cargo test
+
+# 前端核心与多语言单元测试
+node --test tests/core.test.js tests/i18n.test.js tests/area.test.js tests/ocr.test.js tests/scroll.test.js
+```
+
+### 编译与打包
+
+```bash
+# 调试构建
+cargo build
+
+# 发布构建
+cargo build --release
+
+# macOS Apple Silicon 打包（社区本地体验可用 --adhoc 临时签名）
+python3 scripts/package-macos.py --adhoc
+```
+
+> 若使用本机固定签名证书，可通过 `ZYSHOT_SIGN_CERT` 与 `ZYSHOT_SIGN_IDENTITY` 环境变量或 `~/Library/Application Support/io.github.wbzhangyuan.zyshot/signing.sha1` 指定签名身份。
+
+---
+
+## 开源许可与第三方声明
+
+- 本项目源码以 **[MIT License](LICENSE)** 开源。
+- 内置或按需下载的第三方组件遵循各自原始许可协议，详见 `assets/translation/` 目录：
+  - **ECDICT**（本地英汉词典）：[assets/translation/ECDICT-LICENSE.txt](assets/translation/ECDICT-LICENSE.txt)
+  - **Tencent HY-MT1.5**（Windows 可选离线翻译模型）：[assets/translation/HY-License.txt](assets/translation/HY-License.txt) 与 [assets/translation/Notice.txt](assets/translation/Notice.txt)
+  - **llama.cpp**（Windows 可选本地推理运行库）：[assets/translation/llama-LICENSE.txt](assets/translation/llama-LICENSE.txt)
