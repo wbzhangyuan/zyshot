@@ -1,103 +1,103 @@
-# 指影截图 / ZyShot
+# ZyShot (指影截图)
 
-基于 Tauri 2 + Rust + Canvas 构建的轻量级跨平台桌面截图、贴图、本地 OCR 与离线英译中工具，支持 macOS (Apple Silicon) 与 Windows (x64)。
+English | [简体中文](README.zh-CN.md)
 
-> Lightweight, local-first desktop screenshot, screen pinning, OCR text selection, and offline English-to-Chinese translation utility built with Tauri 2, Rust, and Canvas.
+A lightweight, local-first desktop screenshot, screen pinning, native OCR text selection, and offline English-to-Chinese translation tool for **macOS (Apple Silicon)** and **Windows (x64)**, built with Tauri 2, Rust, and HTML5 Canvas.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/wbzhangyuan/zyshot)](https://github.com/wbzhangyuan/zyshot/releases)
 
 ---
 
-## 界面预览
+## Preview
 
-### 截图选区、精准 OCR 选字与离线英译中
+### Region capture, character-level OCR selection, and offline EN → ZH translation
 
-![指影截图选区与离线翻译演示](docs/images/demo-capture-translate.png)
+![ZyShot capture, OCR selection, and offline translation](docs/images/demo-capture-translate.png)
 
-### 清爽简洁的设置与本地翻译配置
+### Clean settings and local translation configuration
 
-![指影截图设置界面](docs/images/demo-settings.png)
-
----
-
-## 核心功能
-
-- **区域截图与快捷标注**：自定义全局快捷键一键截屏，支持矩形、椭圆、箭头、序号与文字标注，双击选区可快速复制并退出。
-- **滚动长截图**：实时拼接滚动内容，在选区旁直接预览，减少滚动条与侧栏干扰。
-- **桌面悬浮贴图**：将截图或剪贴板图片置顶悬浮在屏幕前方，支持滚轮缩放与右键菜单。
-- **精准本地 OCR 选字**：直接在截图或贴图上像网页一样逐字符拖选并复制文字（macOS 使用系统 Vision 框架，Windows 使用系统 WinRT Media OCR）。
-- **完全离线英译中**：
-  - **本地词典**：内置基于 ECDICT 构建的离线词典，单词即选即查；
-  - **句子 / 区域 / 整张贴图翻译**：macOS 26+ 调用本机 Apple Translation；Windows 支持按需下载本地翻译模型（Tencent HY-MT1.5 + llama.cpp）离线推理；
-  - **本地隐私**：截图内容、识别文字与译文均在本机处理，不上传第三方云端服务器。
+![ZyShot settings window](docs/images/demo-settings.png)
 
 ---
 
-## 下载与安装
+## Key Features
 
-前往 [GitHub Releases](https://github.com/wbzhangyuan/zyshot/releases) 下载对应平台的预编译版本：
+- **Fast region capture & annotation**: Global shortcut capture with rectangle, ellipse, arrow, numbered badge, and text annotations, plus double-click quick copy.
+- **Scrolling capture**: Real-time stitching with a live preview right next to the selection area, filtering out scrollbars and static sidebars.
+- **Always-on-top pinned screenshots**: Pin captures or clipboard images above your workspace with smooth scroll-wheel zooming and context menus.
+- **Character-level local OCR selection**: Drag to select and copy text directly from screenshots or pinned images down to a single character (powered by Apple Vision on macOS and WinRT Media OCR on Windows).
+- **100% offline English → Chinese translation**:
+  - **Built-in dictionary**: Instant offline word lookup powered by ECDICT.
+  - **Sentence, region & full-pin translation**: Uses native Apple Translation on macOS 26+, and an optional on-demand local model (Tencent HY-MT1.5 + llama.cpp) on Windows.
+  - **Privacy first**: Captures, OCR text, and translations stay completely on your machine without uploading images to remote servers.
 
-- **macOS (Apple Silicon, macOS 14.0+)**：下载 `.dmg` 镜像，将 `指影截图.app` 拖入「应用程序」即可。
-  - 若首次打开时系统提示“无法验证开发者”或“应用已损坏”（未经过 Apple Developer 公证的开源安装包常见提示），可在终端运行以下命令后重新打开：
+---
+
+## Download & Installation
+
+Download prebuilt binaries from [GitHub Releases](https://github.com/wbzhangyuan/zyshot/releases):
+
+- **macOS (Apple Silicon, macOS 14.0+)**: Download `ZyShot-*-macOS-arm64.dmg` and drag `指影截图.app` into `/Applications`.
+  - If macOS warns that the app cannot be verified (unsigned/unnotarized open-source build), clear the quarantine attribute and reopen:
     ```bash
     xattr -cr /Applications/指影截图.app
     ```
-  - 首次截屏需在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中勾选允许指影截图。
-- **Windows (x64, Windows 10/11)**：下载 Windows 压缩包解压运行 `zyshot.exe`（离线整句翻译需安装 Microsoft Visual C++ x64 运行库）。
+  - On first capture, grant Screen Recording permission under **System Settings → Privacy & Security → Screen & System Audio Recording**.
+- **Windows (x64, Windows 10/11)**: Download `ZyShot-*-Windows-x64.zip`, extract it, and run `zyshot.exe` (offline sentence translation requires the Microsoft Visual C++ x64 Redistributable).
 
 ---
 
-## 技术栈
+## Tech Stack
 
-- **桌面宿主与原生桥接**：Tauri 2、Rust（macOS 通过 Objective-C / Swift 调用 ScreenCaptureKit、Vision、Translation；Windows 通过 `windows-rs` 调用 GDI、WinRT OCR 与本地推理进程）
-- **界面与画布编辑**：原生 HTML / CSS / JavaScript + HTML5 Canvas（零重型前端框架依赖）
-- **系统要求**：
-  - macOS：Apple Silicon，macOS 14.0+（整句本地翻译需 macOS 26+ 并下载系统英中翻译语言包）
-  - Windows：Windows 10/11 x64（本地整句翻译需 Microsoft Visual C++ x64 运行库）
+- **Desktop host & native bridges**: Tauri 2, Rust (Objective-C / Swift bindings for ScreenCaptureKit, Vision, and Apple Translation on macOS; `windows-rs` for GDI, WinRT OCR, and local inference on Windows).
+- **UI & canvas editor**: Plain HTML, CSS, JavaScript, and HTML5 Canvas with zero heavy frontend frameworks.
+- **System requirements**:
+  - macOS: Apple Silicon, macOS 14.0+ (sentence translation requires macOS 26+ with English & Simplified Chinese system translation languages downloaded).
+  - Windows: Windows 10/11 x64 (offline sentence translation requires Microsoft Visual C++ x64 Redistributable).
 
 ---
 
-## 本地开发与构建
+## Development & Building
 
-### 环境依赖
+### Prerequisites
 
-- Rust 工具链（`cargo` / `rustc`）
-- Node.js（运行单元测试）
-- macOS：Xcode Command Line Tools（`swiftc`、`clang`、`codesign`）
-- Windows：MSVC Build Tools + WebView2
+- Rust toolchain (`cargo` / `rustc`)
+- Node.js (for frontend unit tests)
+- macOS: Xcode Command Line Tools with macOS 26 SDK (`swiftc`, `clang`, `codesign`)
+- Windows: MSVC Build Tools + WebView2
 
-### 运行测试
+### Run Tests
 
 ```bash
-# Rust 单元测试
+# Rust unit tests
 cargo test
 
-# 前端核心与多语言单元测试
+# Frontend core & i18n unit tests
 node --test tests/core.test.js tests/i18n.test.js tests/area.test.js tests/ocr.test.js tests/scroll.test.js
 ```
 
-### 编译与打包
+### Build & Package
 
 ```bash
-# 调试构建
+# Debug build
 cargo build
 
-# 发布构建
+# Release build
 cargo build --release
 
-# macOS Apple Silicon 打包（社区本地体验可用 --adhoc 临时签名）
+# macOS Apple Silicon DMG package (ad-hoc signed for local/community builds)
 python3 scripts/package-macos.py --adhoc
 ```
 
-> 若使用本机固定签名证书，可通过 `ZYSHOT_SIGN_CERT` 与 `ZYSHOT_SIGN_IDENTITY` 环境变量或 `~/Library/Application Support/io.github.wbzhangyuan.zyshot/signing.sha1` 指定签名身份。
+> To package with a persistent local signing certificate on macOS, set `ZYSHOT_SIGN_CERT` and `ZYSHOT_SIGN_IDENTITY` or place your certificate SHA-1 fingerprint in `~/Library/Application Support/io.github.wbzhangyuan.zyshot/signing.sha1`.
 
 ---
 
-## 开源许可与第三方声明
+## License & Third-Party Notices
 
-- 本项目源码以 **[MIT License](LICENSE)** 开源。
-- 内置或按需下载的第三方组件遵循各自原始许可协议，详见 `assets/translation/` 目录：
-  - **ECDICT**（本地英汉词典）：[assets/translation/ECDICT-LICENSE.txt](assets/translation/ECDICT-LICENSE.txt)
-  - **Tencent HY-MT1.5**（Windows 可选离线翻译模型）：[assets/translation/HY-License.txt](assets/translation/HY-License.txt) 与 [assets/translation/Notice.txt](assets/translation/Notice.txt)
-  - **llama.cpp**（Windows 可选本地推理运行库）：[assets/translation/llama-LICENSE.txt](assets/translation/llama-LICENSE.txt)
+- Source code is licensed under the **[MIT License](LICENSE)**.
+- Bundled or on-demand third-party components are subject to their respective licenses under `assets/translation/`:
+  - **ECDICT** (built-in English-Chinese dictionary): [assets/translation/ECDICT-LICENSE.txt](assets/translation/ECDICT-LICENSE.txt)
+  - **Tencent HY-MT1.5** (optional offline translation model on Windows): [assets/translation/HY-License.txt](assets/translation/HY-License.txt) and [assets/translation/Notice.txt](assets/translation/Notice.txt)
+  - **llama.cpp** (optional local inference runtime on Windows): [assets/translation/llama-LICENSE.txt](assets/translation/llama-LICENSE.txt)
