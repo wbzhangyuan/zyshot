@@ -1,0 +1,77 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Ensure Xcode with macOS 26+ SDK
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_ver="$(xcrun --show-sdk-version)"
+          sdk_major="${sdk_ver%%.*}"
+          echo "Default macOS SDK: $sdk_ver"
+          if (( sdk_major < 26 )); then
+            xcode_app="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -z "$xcode_app" ]]; then
+              echo "::error::macOS 26+ SDK is required to compile src/translate.swift, but none was found."
+              exit 1
+            fi
+            echo "Switching Xcode to $xcode_app"
+            sudo xcode-select -s "$xcode_app/Contents/Developer"
+            sdk_ver="$(xcrun --show-sdk-version)"
+            sdk_major="${sdk_ver%%.*}"
+            echo "Selected macOS SDK: $sdk_ver"
+            if (( sdk_major < 26 )); then
+              echo "::error::Selected Xcode still provides macOS SDK $sdk_ver (< 26)."
+              exit 1
+            fi
+          fi
+
+      - name: Verify release version metadata
+        run: python3 scripts/verify-release-version.py
+
+      - name: Run frontend tests
+        run: node --test tests/core.test.js tests/i18n.test.js tests/area.test.js tests/ocr.test.js tests/scroll.test.js
+
+      - name: Run Rust tests (macOS)
+        if: runner.os == 'macOS'
+        run: cargo test --locked
+
+      - name: Run Rust tests (Windows)
+        if: runner.os == 'Windows'
+        # Windows Server runners do not ship WinRT OCR language packs by default.
+        run: cargo test --locked -- --skip vision_fixture
