@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach artifacts to (e.g. v0.4.7)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run frontend tests
+        run: node --test tests/core.test.js tests/i18n.test.js tests/area.test.js tests/ocr.test.js tests/scroll.test.js
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package Windows portable archive
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event.inputs.tag }}" -ne "") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart("v")
+          $stage = "target/zyshot-$ver-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/zyshot.exe" "$stage/zyshot.exe"
+          Copy-Item "LICENSE" "$stage/LICENSE"
+          Copy-Item "README.md" "$stage/README.md"
+          $zip = "target/ZyShot-$ver-Windows-x64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+          echo "ASSET_PATH=$zip" >> $env:GITHUB_ENV
+          echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+
+      - name: Upload Windows asset to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$env:RELEASE_TAG" "$env:ASSET_PATH" --clobber
+        shell: pwsh
+
+  build-macos:
+    name: macOS arm64
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run frontend tests
+        run: node --test tests/core.test.js tests/i18n.test.js tests/area.test.js tests/ocr.test.js tests/scroll.test.js
+
+      - name: Build and package DMG (ad-hoc signed)
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${GITHUB_REF_NAME}"; fi
+          VER="${TAG#v}"
+          cargo fetch --locked
+          DMG_PATH=$(python3 scripts/package-macos.py --adhoc | tail -n 1)
+          OUT="target/ZyShot-${VER}-macOS-arm64.dmg"
+          cp "$DMG_PATH" "$OUT"
+          echo "ASSET_PATH=$OUT" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Upload macOS asset to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$RELEASE_TAG" "$ASSET_PATH" --clobber

@@ -4,6 +4,21 @@
 
 > Lightweight, local-first desktop screenshot, screen pinning, OCR text selection, and offline English-to-Chinese translation utility built with Tauri 2, Rust, and Canvas.
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/wbzhangyuan/zyshot)](https://github.com/wbzhangyuan/zyshot/releases)
+
+---
+
+## 界面预览
+
+### 截图选区、精准 OCR 选字与离线英译中
+
+![指影截图选区与离线翻译演示](docs/images/demo-capture-translate.png)
+
+### 清爽简洁的设置与本地翻译配置
+
+![指影截图设置界面](docs/images/demo-settings.png)
+
 ---
 
 ## 核心功能
@@ -16,6 +31,20 @@
   - **本地词典**：内置基于 ECDICT 构建的离线词典，单词即选即查；
   - **句子 / 区域 / 整张贴图翻译**：macOS 26+ 调用本机 Apple Translation；Windows 支持按需下载本地翻译模型（Tencent HY-MT1.5 + llama.cpp）离线推理；
   - **本地隐私**：截图内容、识别文字与译文均在本机处理，不上传第三方云端服务器。
+
+---
+
+## 下载与安装
+
+前往 [GitHub Releases](https://github.com/wbzhangyuan/zyshot/releases) 下载对应平台的预编译版本：
+
+- **macOS (Apple Silicon, macOS 14.0+)**：下载 `.dmg` 镜像，将 `指影截图.app` 拖入「应用程序」即可。
+  - 若首次打开时系统提示“无法验证开发者”或“应用已损坏”（未经过 Apple Developer 公证的开源安装包常见提示），可在终端运行以下命令后重新打开：
+    ```bash
+    xattr -cr /Applications/指影截图.app
+    ```
+  - 首次截屏需在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中勾选允许指影截图。
+- **Windows (x64, Windows 10/11)**：下载 Windows 压缩包解压运行 `zyshot.exe`（离线整句翻译需安装 Microsoft Visual C++ x64 运行库）。
 
 ---
 
