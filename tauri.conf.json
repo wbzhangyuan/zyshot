@@ -1,6 +1,6 @@
 {
   "productName": "指影截图",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "identifier": "io.github.wbzhangyuan.zyshot",
   "build": {
     "frontendDist": "ui"

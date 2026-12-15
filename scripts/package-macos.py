@@ -2,6 +2,7 @@
 """生成本机 Apple Silicon 安装包。运行 python3 scripts/package-macos.py。
 签名指纹固定在当前用户的应用支持目录。缺少原证书时停止，禁止回退临时签名。
 """
+import argparse
 import json
 import os
 from pathlib import Path
@@ -27,12 +28,32 @@ def text(*args):
     return subprocess.check_output(args, cwd=ROOT, stderr=subprocess.STDOUT, text=True)
 
 
-def identity(adhoc=False):
+def identity(adhoc=False, developer_id=False, keychain=None):
     if adhoc:
         return None
+    find_cmd = ['security', 'find-identity', '-v', '-p', 'codesigning']
+    if keychain:
+        find_cmd.append(str(keychain))
+    identities = text(*find_cmd)
+    if developer_id:
+        env_id = os.environ.get('ZYSHOT_SIGN_IDENTITY', '').strip()
+        if env_id:
+            if re.fullmatch('[A-Fa-f0-9]{40}', env_id):
+                pin = env_id.upper()
+                if f'{pin} "Developer ID Application:' not in identities:
+                    raise SystemExit('指定的 Developer ID 签名指纹在钥匙串中不可用')
+                return pin
+            if f'"{env_id}"' not in identities:
+                raise SystemExit(f'指定的 Developer ID 证书在钥匙串中不可用: {env_id}')
+            return env_id
+        matches = re.findall(r'([A-F0-9]{40}) "(Developer ID Application: [^"]+)"', identities)
+        if len(matches) != 1:
+            raise SystemExit(
+                f'钥匙串中预期找到 1 张 Developer ID Application 证书，实际找到 {len(matches)} 张'
+            )
+        return matches[0][0]
     env_pin = os.environ.get('ZYSHOT_SIGN_IDENTITY', '').strip().upper()
     pin = env_pin or (PIN.read_text().strip().upper() if PIN.exists() else '')
-    identities = text('security', 'find-identity', '-v', '-p', 'codesigning')
     if not re.fullmatch('[A-F0-9]{40}', pin) or f'{pin} "{CERT}"' not in identities:
         raise SystemExit(
             '签名不可用，请检查登录钥匙串和 '
@@ -42,11 +63,28 @@ def identity(adhoc=False):
     return pin
 
 
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description='Build and package ZyShot macOS arm64 DMG.')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--adhoc', action='store_true', help='Use ad-hoc signature (-).')
+    mode.add_argument(
+        '--developer-id',
+        action='store_true',
+        help='Sign with Apple Developer ID Application (hardened runtime + timestamp).',
+    )
+    parser.add_argument('--keychain', help='Explicit keychain path for Developer ID lookup/signing.')
+    parser.add_argument('--output', help='Copy the resulting DMG to this output path.')
+    return parser.parse_args(argv)
+
+
 def main():
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise SystemExit('仅支持 Apple Silicon Mac')
-    adhoc = '--adhoc' in sys.argv[1:]
-    pin = identity(adhoc=adhoc)
+    args = parse_args(sys.argv[1:])
+    adhoc = args.adhoc
+    developer_id = args.developer_id
+    keychain = args.keychain
+    pin = identity(adhoc=adhoc, developer_id=developer_id, keychain=keychain)
     sign_id = '-' if adhoc else pin
     config = json.loads((ROOT / 'tauri.conf.json').read_text())
     name, version = config['productName'], config['version']
@@ -69,7 +107,14 @@ def main():
     (contents / 'Resources').mkdir()
     helper = contents / 'MacOS' / 'zyshot-translate'
     shutil.copy(release / helper.name, helper)
-    run('codesign', '--sign', sign_id, '--timestamp=none', helper)
+    keychain_args = ['--keychain', keychain] if keychain else []
+    if developer_id:
+        sign_exec_args = ['--force', '--options', 'runtime', '--timestamp', *keychain_args]
+        sign_dmg_args = ['--force', '--timestamp', *keychain_args]
+    else:
+        sign_exec_args = ['--timestamp=none']
+        sign_dmg_args = ['--timestamp=none']
+    run('codesign', '--sign', sign_id, *sign_exec_args, helper)
     run('codesign', '--verify', '--strict', helper)
     shutil.copy(release / binary, contents / 'MacOS' / binary)
     shutil.copy(ROOT / 'icons/icon.icns', contents / 'Resources/icon.icns')
@@ -80,8 +125,8 @@ def main():
                 NSHighResolutionCapable=True,
                 LSMinimumSystemVersion=config['bundle']['macOS']['minimumSystemVersion'])
     (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
-    run('codesign', '--sign', sign_id, '--timestamp=none', app)
-    if adhoc:
+    run('codesign', '--sign', sign_id, *sign_exec_args, app)
+    if adhoc or developer_id:
         run('codesign', '--verify', '--deep', '--strict', app)
     else:
         requirement = f'identifier "{APP_ID}" and certificate leaf = H"{pin.lower()}"'
@@ -92,10 +137,16 @@ def main():
     dmg = stage / f'{name}-{version}-macOS-arm64.dmg'
     run('hdiutil', 'create', '-volname', name, '-format', 'UDZO', '-fs', 'HFS+',
         '-srcfolder', volume, dmg)
-    run('codesign', '--sign', sign_id, '--timestamp=none', dmg)
+    run('codesign', '--sign', sign_id, *sign_dmg_args, dmg)
     run('codesign', '--verify', '--strict', dmg)
     run('hdiutil', 'verify', dmg)
-    print(dmg)
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(dmg, out_path)
+        print(out_path)
+    else:
+        print(dmg)
 
 
 if __name__ == '__main__':
