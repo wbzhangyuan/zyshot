@@ -8,7 +8,12 @@ fn main() {
         };
         let swift_target = format!("{swift_arch}-apple-macos14.0");
         let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-        let helper = dir.ancestors().nth(3).unwrap().join("zyshot-translate");
+        let profile_dir = dir
+            .ancestors()
+            .find(|p| p.file_name().is_some_and(|n| n == "build"))
+            .and_then(|p| p.parent())
+            .expect("resolve cargo profile dir from OUT_DIR");
+        let helper = profile_dir.join("zyshot-translate");
         assert!(std::process::Command::new("swiftc")
             .args([
                 "-parse-as-library",
