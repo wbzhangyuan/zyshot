@@ -116,8 +116,8 @@ def main():
     run(*build_cmd)
     target = Path(meta['target_directory'])
     release = (target / rust_target / 'release') if use_explicit_target else (target / 'release')
-    run('lipo', '-verify_arch', lipo_arch, release / binary)
-    run('lipo', '-verify_arch', lipo_arch, release / 'zyshot-translate')
+    run('lipo', release / binary, '-verify_arch', lipo_arch)
+    run('lipo', release / 'zyshot-translate', '-verify_arch', lipo_arch)
     # 独立构建目录，保留旧包供升级验证，避免旧资源混入。
     stage = Path(tempfile.mkdtemp(prefix=f'macos-{arch}-{version}-', dir=target))
     volume = stage / 'volume'
