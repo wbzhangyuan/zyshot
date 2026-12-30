@@ -44,6 +44,7 @@ struct State {
     busy: AtomicBool,
     count: AtomicUsize,
     images: Mutex<HashMap<String, Frame>>,
+    active_shot: Mutex<Option<String>>,
     tray: Mutex<Option<TrayItems>>,
 }
 impl Default for State {
@@ -56,6 +57,7 @@ impl Default for State {
             busy: AtomicBool::new(false),
             count: AtomicUsize::new(0),
             images: Mutex::new(HashMap::new()),
+            active_shot: Mutex::new(None),
             tray: Mutex::new(None),
         }
     }
@@ -95,6 +97,19 @@ fn screens(a: &AppHandle) -> Vec<Window> {
         .into_values()
         .filter(|w| w.label().starts_with("shot"))
         .collect()
+}
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn pick_shot_label<'a>(preferred: Option<&str>, labels: &'a [String]) -> Option<&'a str> {
+    if let Some(pref) = preferred {
+        if let Some(found) = labels.iter().find(|l| l.as_str() == pref) {
+            return Some(found.as_str());
+        }
+    }
+    labels.iter().max().map(String::as_str)
+}
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn has_other_shot(labels: &[String], closing: &str) -> bool {
+    labels.iter().any(|l| l != closing)
 }
 fn focus_shot_window(w: &Window) {
     #[cfg(target_os = "macos")]
@@ -711,6 +726,12 @@ async fn action(window: Window, op: String, arg: Value) -> Result<Value> {
             )
         }
         "ready" if window.label() != "main" => {
+            if window.label().starts_with("shot") {
+                let mut active = s.active_shot.lock().unwrap();
+                if active.is_none() {
+                    *active = Some(window.label().to_string());
+                }
+            }
             #[cfg(target_os = "macos")]
             frame_visibility(&window, true)?;
             #[cfg(not(target_os = "macos"))]
@@ -760,9 +781,14 @@ async fn action(window: Window, op: String, arg: Value) -> Result<Value> {
                     w.destroy().map_err(error)?
                 }
             }
+            if window.label().starts_with("shot") {
+                *s.active_shot.lock().unwrap() = Some(window.label().to_string());
+                focus_shot_window(&window);
+            }
         }
         "close" => {
             if window.label().starts_with("shot") {
+                *s.active_shot.lock().unwrap() = None;
                 #[cfg(target_os = "macos")]
                 os::end_shot();
                 for w in screens(a) {
@@ -799,6 +825,10 @@ async fn action(window: Window, op: String, arg: Value) -> Result<Value> {
         "copy_prepare" if window.label().starts_with("pin") => pin_copy::prepare(&window)?,
         "copy_position" if window.label().starts_with("pin") => {
             pin_copy::position(&window, serde_json::from_value(arg).map_err(error)?)?
+        }
+        "copy_notice" if window.label().starts_with("pin") => {
+            let (message, width): (String, u32) = serde_json::from_value(arg).map_err(error)?;
+            pin_copy::position_notice(&window, &message, width)?;
         }
         "copy_ready" | "copy_selected" | "translate_selected"
             if window.label().starts_with("copy-pin") =>
@@ -959,7 +989,11 @@ async fn action(window: Window, op: String, arg: Value) -> Result<Value> {
                 )?
             }
         }
-        "exit" => a.exit(0),
+        "exit" => {
+            #[cfg(target_os = "macos")]
+            os::end_shot();
+            a.exit(0);
+        }
         _ => return Err(tr(&lang, "未知操作", "Unknown action").into()),
     }
     Ok(Value::Null)
@@ -1029,6 +1063,47 @@ async fn output(window: Window, request: Request<'_>) -> Result<String> {
         None
     };
     let data = data.clone();
+    #[cfg(debug_assertions)]
+    if op == "save" && std::env::var_os("ZYSHOT_SMOKE_DIR").is_some() {
+        return tauri::async_runtime::spawn_blocking(move || -> Result<String> {
+            let path = cfg(window.app_handle())?.with_file_name("annotated.png");
+            atomic(&path, &data)?;
+            if std::fs::read(&path).map_err(error)? != data {
+                return Err("PNG readback failed".into());
+            }
+            eprintln!("QA PNG roundtrip");
+            Ok("ok".into())
+        })
+        .await
+        .map_err(error)?;
+    }
+    if op == "save" {
+        let fmt = tr(
+            &lang,
+            "指影截图_%Y%m%d_%H%M%S.png",
+            "ZyShot_%Y%m%d_%H%M%S.png",
+        );
+        let name = chrono::Local::now().format(fmt).to_string();
+        let is_shot = window.label().starts_with("shot");
+        #[cfg(target_os = "macos")]
+        let selected = os::path(&window, &name, is_shot).await;
+        #[cfg(not(target_os = "macos"))]
+        let selected = {
+            let _ = is_shot;
+            tauri::async_runtime::spawn_blocking(move || os::path(&name))
+                .await
+                .map_err(error)?
+        };
+        let Some(p) = selected else {
+            return Ok("cancel".into());
+        };
+        return tauri::async_runtime::spawn_blocking(move || -> Result<String> {
+            atomic(&p, &data)?;
+            Ok("ok".into())
+        })
+        .await
+        .map_err(error)?;
+    }
     tauri::async_runtime::spawn_blocking(move || -> Result<String> {
         match op.as_str() {
             "ocr" => {
@@ -1047,35 +1122,10 @@ async fn output(window: Window, request: Request<'_>) -> Result<String> {
                         )
                         .into()
                     } else {
-                        tr(
-                            &lang,
-                            "本地识别不可用，请检查系统语言包",
-                            "Local OCR unavailable. Check installed system language packs.",
-                        )
-                        .into()
+                        tr(&lang, "文字识别失败，请重试", "Text recognition failed. Try again.")
+                            .into()
                     }
                 });
-            }
-            #[cfg(debug_assertions)]
-            "save" if std::env::var_os("ZYSHOT_SMOKE_DIR").is_some() => {
-                let path = cfg(window.app_handle())?.with_file_name("annotated.png");
-                atomic(&path, &data)?;
-                if std::fs::read(&path).map_err(error)? != data {
-                    return Err("PNG readback failed".into());
-                }
-                eprintln!("QA PNG roundtrip");
-            }
-            "save" => {
-                let fmt = tr(
-                    &lang,
-                    "指影截图_%Y%m%d_%H%M%S.png",
-                    "ZyShot_%Y%m%d_%H%M%S.png",
-                );
-                let name = chrono::Local::now().format(fmt).to_string();
-                let Some(p) = os::path(&name) else {
-                    return Ok("cancel".into());
-                };
-                atomic(&p, &data)?
             }
             "pin" => pin(window.app_handle(), data, origin)?,
             "copy" => {
@@ -1126,7 +1176,22 @@ fn watch(a: &AppHandle) {
             }
         }
     }
+    extern "C" fn on_shot_esc() {
+        let Some(a) = APP.get() else { return };
+        let shots = screens(a);
+        if shots.is_empty() {
+            return;
+        }
+        let labels: Vec<String> = shots.iter().map(|w| w.label().to_string()).collect();
+        let preferred = a.state::<State>().active_shot.lock().unwrap().clone();
+        if let Some(target_label) = pick_shot_label(preferred.as_deref(), &labels) {
+            if let Some(target) = shots.into_iter().find(|w| w.label() == target_label) {
+                let _ = target.eval("window.handleShotEscape?.()");
+            }
+        }
+    }
     let _ = APP.set(a.clone());
+    os::set_shot_esc_handler(on_shot_esc);
     unsafe { watchSession(changed) }
 }
 fn main() {
@@ -1239,6 +1304,24 @@ fn main() {
                     pin_copy::close(w.app_handle(), w.label());
                 } else if w.label().starts_with("translation-pin") {
                     let _ = pin_copy::translation_event(w.label(), w.app_handle(), 0);
+                } else if w.label().starts_with("shot") {
+                    {
+                        let state = w.state::<State>();
+                        let mut active = state.active_shot.lock().unwrap();
+                        if active.as_deref() == Some(w.label()) {
+                            *active = None;
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        let labels: Vec<String> = screens(w.app_handle())
+                            .into_iter()
+                            .map(|other| other.label().to_string())
+                            .collect();
+                        if !has_other_shot(&labels, w.label()) {
+                            os::end_shot();
+                        }
+                    }
                 }
                 w.state::<State>().images.lock().unwrap().remove(w.label());
             }
@@ -1325,6 +1408,19 @@ mod tests {
         assert_eq!(load_prefs(&p, "en"), ("zh".into(), true));
     }
     #[test]
+    fn shot_selection_and_cleanup_helpers() {
+        let two = vec!["shot0".to_string(), "shot1".to_string()];
+        let one = vec!["shot0".to_string()];
+        let empty: Vec<String> = vec![];
+        assert_eq!(pick_shot_label(Some("shot0"), &two), Some("shot0"));
+        assert_eq!(pick_shot_label(Some("shot9"), &two), Some("shot1"));
+        assert_eq!(pick_shot_label(None, &one), Some("shot0"));
+        assert_eq!(pick_shot_label(Some("shot0"), &empty), None);
+        assert!(has_other_shot(&two, "shot1"));
+        assert!(!has_other_shot(&one, "shot0"));
+        assert!(!has_other_shot(&empty, "shot0"));
+    }
+    #[test]
     fn language_resolution() {
         assert_eq!(resolve_lang(None, "zh"), "zh");
         assert_eq!(resolve_lang(None, "en"), "en");
@@ -1336,6 +1432,9 @@ mod tests {
     #[test]
     fn vision_fixture() {
         let bytes = include_bytes!("../tests/order.png");
+        #[cfg(target_os = "macos")]
+        let s = os::ocr_in_fresh_process(bytes, std::time::Instant::now()).unwrap().unwrap();
+        #[cfg(not(target_os = "macos"))]
         let s = os::ocr(bytes).unwrap();
         assert!(s.contains("20481"));
         #[cfg(target_os = "macos")]

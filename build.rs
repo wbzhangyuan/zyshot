@@ -28,13 +28,39 @@ fn main() {
             .expect("swiftc")
             .success());
         println!("cargo:rerun-if-changed=src/mac.m");
-        cc::Build::new()
+        println!("cargo:rerun-if-changed=src/ocr.m");
+        let mut native = cc::Build::new();
+        native
             .file("src/mac.m")
+            .file("src/ocr.m")
             .flag("-fobjc-arc")
-            .flag("-fblocks")
-            .compile("capture");
+            .flag("-fblocks");
+        assert!(native
+            .get_compiler()
+            .to_command()
+            .args([
+                "-fobjc-arc",
+                "-fblocks",
+                "-DZYSHOT_OCR_HELPER",
+                "-framework",
+                "Foundation",
+                "-framework",
+                "Vision",
+                "-framework",
+                "CoreML",
+                "-framework",
+                "CoreGraphics",
+                "src/ocr.m",
+                "-o",
+            ])
+            .arg(profile_dir.join("zyshot-ocr"))
+            .status()
+            .expect("build OCR helper")
+            .success());
+        native.compile("capture");
         for f in [
             "Vision",
+            "CoreML",
             "ScreenCaptureKit",
             "AppKit",
             "CoreGraphics",

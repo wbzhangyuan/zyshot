@@ -102,6 +102,7 @@ pub fn position_translation(
         bottom,
         336.,
         height.clamp(32, 360) as f64,
+        false,
     )
 }
 
@@ -126,7 +127,25 @@ pub fn position(pin: &Window, anchor: Option<(f64, f64, f64, bool)>) -> Result<(
     };
     // 26 pt per icon, a 4 pt gap and a 3 pt frame on each side.
     let width = if english { 62. } else { 32. };
-    place(pin, &bar, right, top, bottom, width, 32.)
+    bar.eval("window.pinPanelStatus('')").map_err(error)?;
+    bar.set_ignore_cursor_events(false).map_err(error)?;
+    place(pin, &bar, right, top, bottom, width, 32., false)
+}
+
+pub fn position_notice(pin: &Window, message: &str, width: u32) -> Result<()> {
+    let Some(bar) = pin.get_webview_window(&label(pin.label())) else {
+        return Ok(());
+    };
+    let width = width.clamp(100, 320) as f64;
+    let height =
+        pin.inner_size().map_err(error)?.height as f64 / pin.scale_factor().map_err(error)?;
+    bar.eval(format!(
+        "window.pinPanelStatus({})",
+        serde_json::json!(message)
+    ))
+    .map_err(error)?;
+    bar.set_ignore_cursor_events(true).map_err(error)?;
+    place(pin, &bar, width, 0., height, width, 24., true)
 }
 
 fn place(
@@ -137,6 +156,7 @@ fn place(
     bottom: f64,
     width: f64,
     height: f64,
+    outside: bool,
 ) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -149,6 +169,7 @@ fn place(
                 bottom: f64,
                 width: f64,
                 height: f64,
+                outside: bool,
             );
         }
         unsafe {
@@ -160,6 +181,7 @@ fn place(
                 bottom,
                 width,
                 height,
+                outside,
             )
         }
     }
@@ -186,6 +208,9 @@ fn place(
         let max_y = upper + area.size.height as f64 - height;
         let below = y + gap;
         let above = origin.y as f64 + top * scale - gap - height;
+        if outside && below > max_y && above < upper {
+            return bar.hide().map_err(error);
+        }
         let x = (x - width).clamp(left, (left + area.size.width as f64 - width).max(left));
         let y = (if below <= max_y { below } else { above }).clamp(upper, max_y.max(upper));
         bar.set_position(tauri::PhysicalPosition::new(

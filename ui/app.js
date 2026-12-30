@@ -24,13 +24,14 @@ async function reveal() {
   });
   await act("ready");
 }
-let timer, saveBeforeQuit, activeLong, onLangChanged, windowsPlatform = false;
+let timer, saveBeforeQuit, activeLong, onLangChanged, showPinNotice, windowsPlatform = false;
 window.applyLang = (lang) => {
   dismissTranslation();
   setLang(lang);
   onLangChanged?.();
 };
 function notice(s, ms = 4500) {
+  if (showPinNotice) return showPinNotice(s, ms);
   clearTimeout(timer);
   $("#tip").hidden = !s;
   $("#tip").textContent = String(s);
@@ -115,6 +116,17 @@ function aboutDetails(area) {
   part(history, "summary", t("changelog"));
   const list = part(history, "dl");
   for (const [version, key] of [
+    ["0.4.19", "changesPinTextSelection"],
+    ["0.4.18", "changesInlineTextCopy"],
+    ["0.4.17", "changesPinOcr"],
+    ["0.4.16", "changesCaptureInfo"],
+    ["0.4.15", "changesOcrNotice"],
+    ["0.4.14", "changesScrollCounter"],
+    ["0.4.12", "changesScrollFollow"],
+    ["0.4.10", "changesEscCancel"],
+    ["0.4.9", "changesSaveFreeze"],
+    ["0.4.8", "changesTextCopy"],
+    ["0.4.7", "changesPinSelection"],
     ["0.4.5", "changesScroll"],
     ["0.4.4", "changesShortLine"],
     ["0.4.3", "changesParagraph"],
@@ -399,11 +411,21 @@ function showPinMenu(x, y, items) {
 }
 async function copyPanel() {
   main.className = "panel pin-copy";
-  const copy = button(main, "", () => act("copy_selected"), "icon primary");
   const translate = icon(main, "translate", () => act("translate_selected"));
+  const copy = icon(main, "textCopy", () => act("copy_selected"), "primary");
+  const status = document.createElement("span");
+  status.setAttribute("role", "status");
+  main.append(status);
+  window.pinPanelStatus = (message) => {
+    main.className = message ? "pin-status" : "panel pin-copy";
+    copy.hidden = translate.hidden = !!message;
+    status.hidden = !message;
+    status.textContent = message;
+  };
+  window.pinPanelStatus("");
   onLangChanged = () => {
     setIcon(translate, "translate");
-    setIcon(copy, "copy", t("toolTextCopy"));
+    setIcon(copy, "textCopy");
     copy.removeAttribute("title");
   };
   onLangChanged();
@@ -434,7 +456,8 @@ async function pinView() {
     zoomTimer = 0,
     zoomPending = null,
     zoomBusy = false,
-    menuOpen = false;
+    menuOpen = false,
+    saving = false;
   function layoutRect() {
     const b = canvas.getBoundingClientRect(),
       scale = Math.min(b.width / W, b.height / H) || 1,
@@ -457,7 +480,32 @@ async function pinView() {
   };
   const areaView = areaTranslator(paint);
   window.stopAreaTranslation = areaView.stop;
-  const hit = (p) => !areaView.active && letters.find((v) => inside(p, v));
+  // Vision boxes can be tighter than the visible ink. Limit the extra
+  // hit area in both screen pixels and glyph heights so blank space moves the pin.
+  function hit(p) {
+    if (areaView.active || !letters.length) return null;
+    let best = null, distance = 3 / layoutRect().scale;
+    for (const v of letters) {
+      if (v.w <= 0 || v.h <= 0) continue;
+      if (inside(p, v)) return v;
+      const dx = Math.max(v.x - p.x, p.x - v.x - v.w, 0);
+      const dy = Math.max(v.y - p.y, p.y - v.y - v.h, 0);
+      if (dx > distance || dy > distance) continue;
+      const d = Math.hypot(dx, dy);
+      if (d <= distance && d <= v.h * 0.3) {
+        best = v;
+        distance = d;
+      }
+    }
+    return best;
+  }
+  let recognizing = false, ocrFailed = false, hover = null;
+  const canRetry = () => !recognizing && !areaView.active && (ocrFailed || !letters.length);
+  function updateCursor() {
+    canvas.style.cursor = space || hover?.altKey ? "grab"
+      : hover && hit(point(hover)) ? "text"
+      : recognizing ? "progress" : "grab";
+  }
   function paint() {
     ctx.clearRect(0, 0, W, H);
     ctx.drawImage(im, 0, 0);
@@ -472,15 +520,30 @@ async function pinView() {
   let preparing = false,
     ready = false,
     visible = false,
+    panelMessage = "",
+    panelWidth = 0,
+    noticeTimer,
     pending = Promise.resolve();
+  showPinNotice = (message, ms) => {
+    clearTimeout(noticeTimer);
+    panelMessage = String(message || "").replace(/\s+/g, " ").trim();
+    if (panelMessage) {
+      ctx.save();
+      ctx.font = "12px " + getComputedStyle(main).fontFamily;
+      panelWidth = Math.ceil(ctx.measureText(panelMessage).width) + 20;
+      ctx.restore();
+      noticeTimer = setTimeout(() => showPinNotice(""), ms);
+    }
+    positionCopy();
+  };
   window.pinCopyReady = () => {
     ready = true;
     positionCopy();
   };
   window.positionPinCopy = positionCopy;
   let translation = null, sequence = 0;
-  const canShowCopy = () =>
-    selected.length && !drag && !menuOpen && !paused && !translation;
+  const canShowPanel = () => !drag && !menuOpen && !paused && !translation;
+  const canShowCopy = () => canShowPanel() && selected.length;
   // Serialize child creation, sizing and disposal with toolbar visibility.
   // A pin can be dismissed while its child WebView is still starting.
   function endTranslation(destroy = true) {
@@ -533,11 +596,11 @@ async function pinView() {
       });
     }
     if (!ready) {
-      if (canShowCopy() && !preparing) {
+      if (canShowPanel() && (selected.length || panelMessage) && !preparing) {
         preparing = true;
         act("copy_prepare").catch((err) => {
           preparing = false;
-          notice(err);
+          console.warn("Pin panel could not open", err);
         });
       }
       return;
@@ -546,6 +609,10 @@ async function pinView() {
     pending = pending
       .then(() => {
         const rect = canShowCopy() && selectionAnchor();
+        if (!rect && canShowPanel() && panelMessage) {
+          visible = true;
+          return act("copy_notice", [panelMessage, panelWidth]);
+        }
         if (!rect && !visible) return;
         visible = !!rect;
         if (!rect) return act("copy_position", null);
@@ -554,13 +621,12 @@ async function pinView() {
           hasEnglish(textOf(selected)),
         ]);
       })
-      .catch((err) => notice(err));
+      .catch((err) => console.warn("Pin panel could not update", err));
     return pending;
   }
   async function copyText() {
     if (paused || drag || !selected.length) return;
     await act("text", textOf(selected));
-    notice(t("textCopied"));
   }
   function flushPinResize() {
     if (zoomBusy || !zoomPending) return;
@@ -611,11 +677,17 @@ async function pinView() {
       endTranslation();
       selected = [];
       positionCopy();
-      if (ocrFailed) {
-        ocrFailed = false;
-        recognizePin();
-      }
+      if (ocrFailed) recognizePin();
       return areaView.toggle();
+    },
+    retryOcr() {
+      if (paused || drag || !canRetry()) return;
+      endTranslation();
+      selected = [];
+      paint();
+      positionCopy();
+      notice("");
+      return recognizePin();
     },
     actualSize() {
       zoomW = null;
@@ -627,7 +699,13 @@ async function pinView() {
       if ((await pinOutput("copy")) === "ok") notice(t("imageCopied"));
     },
     async savePng() {
-      if ((await pinOutput("save")) === "ok") notice(t("imageSaved"));
+      if (saving || paused) return;
+      saving = true;
+      try {
+        if ((await pinOutput("save")) === "ok") notice(t("imageSaved"));
+      } finally {
+        saving = false;
+      }
     },
     closePin: () => act("close"),
   };
@@ -660,11 +738,9 @@ async function pinView() {
     act("drag", [e.clientX, e.clientY]);
   };
   canvas.onpointermove = (e) => {
+    hover = e;
+    if (!drag) return updateCursor();
     const p = point(e);
-    if (!drag) {
-      canvas.style.cursor = !space && !e.altKey && hit(p) ? "text" : "grab";
-      return;
-    }
     const b = nearestChar(letters, p);
     if (
       Math.hypot(p.x - drag.start.x, p.y - drag.start.y) >=
@@ -691,6 +767,7 @@ async function pinView() {
     e.preventDefault();
     if (menuOpen) return;
     const items = Object.keys(actions)
+      .filter((key) => key !== "retryOcr" || canRetry())
       .filter((key) => key !== "toolTextCopy" || selected.length)
       .filter((key) => key !== "toolTranslate" || (selected.length && hasEnglish(textOf(selected))))
       .map((key) => [
@@ -754,59 +831,88 @@ async function pinView() {
     }
   };
   onkeyup = (e) => {
-    if (e.code === "Space") space = false;
+    if (e.code === "Space") {
+      space = false;
+      updateCursor();
+    }
   };
+  // Keyup can go to another app while this floating window stays visible.
+  addEventListener("blur", () => {
+    space = false;
+    hover = null;
+    updateCursor();
+  });
   // Recognize text asynchronously so the pinned image reveals without delay.
-  let ocrFailed = false;
   recognizePin();
-  async function recognizePin() {
+  async function tileBytes(part, width, height, pad) {
+    const tile = surface(width + 2 * pad, height + 2 * pad);
+    const g = tile.getContext("2d");
+    if (!g) throw Error(t("errOcrOom"));
+    g.imageSmoothingQuality = "high";
+    if (pad) {
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, tile.width, tile.height);
+    }
+    g.drawImage(im, part.x, part.y, part.w, part.h, pad, pad, width, height);
     try {
-      const area = { x: 0, y: 0, w: W, h: H },
-        tiles = ocrTiles(area),
-        widths = new Map(),
-        measure = (c) => {
-          if (!widths.has(c)) widths.set(c, ctx.measureText(c).width || 12);
-          return widths.get(c);
-        };
-      let next = [];
-      for (const { part, width, height } of tiles) {
-        let bytes;
-        if (tiles.length === 1 && width === W && height === H) {
-          bytes = data;
-        } else {
-          const tile = document.createElement("canvas");
-          tile.width = width;
-          tile.height = height;
-          const g = tile.getContext("2d");
-          if (!g) throw Error(t("errOcrOom"));
-          g.imageSmoothingQuality = "high";
-          g.drawImage(
-            im,
-            part.x,
-            part.y,
-            part.w,
-            part.h,
-            0,
-            0,
-            width,
-            height,
-          );
-          const blob = await new Promise((resolve) =>
-            tile.toBlob(resolve, "image/png"),
-          );
-          tile.width = 0;
-          if (!blob) throw Error(t("errPngTooLarge"));
-          bytes = await blob.arrayBuffer();
+      return await png(tile);
+    } finally {
+      tile.width = 0;
+    }
+  }
+  async function recognizePin() {
+    if (recognizing) return;
+    recognizing = true;
+    ocrFailed = false;
+    letters = [];
+    areaView.invalidate();
+    updateCursor();
+    try {
+      const tiles = ocrTiles({ x: 0, y: 0, w: W, h: H });
+      const widths = new Map();
+      const measure = (c) => {
+        if (!widths.has(c)) widths.set(c, ctx.measureText(c).width || 12);
+        return widths.get(c);
+      };
+      ctx.font = "24px sans-serif";
+      for (const tile of tiles) {
+        const { part, width, height } = tile;
+        let region = part, bytes = data;
+        if (Math.min(W, H) < 200 && Math.max(W, H) <= 1024) {
+          // Enlarge only the OCR input. Map the padded image back to the
+          // original coordinates, including the negative origin of its border.
+          const pad = 12;
+          region = { x: -pad, y: -pad, w: W + 2 * pad, h: H + 2 * pad };
+          bytes = await tileBytes(part, W * 2, H * 2, pad * 2);
+        } else if (tiles.length > 1 || width !== W || height !== H) {
+          bytes = await tileBytes(part, width, height, 0);
         }
-        const rows = JSON.parse(await output("ocr", bytes));
-        ctx.font = "24px sans-serif";
-        next = next.concat(chars(rows, part, [], measure));
+        // A cold native recognizer can time out. Retry once; an empty
+        // result on an enlarged crop also gets a pass at original size.
+        let rows;
+        try {
+          rows = JSON.parse(await output("ocr", bytes));
+        } catch {
+          rows = null;
+        }
+        if (!rows || (!rows.length && region !== part)) {
+          if (region !== part) {
+            region = part;
+            bytes = data;
+          }
+          rows = JSON.parse(await output("ocr", bytes));
+        }
+        letters = letters.concat(chars(rows, region, [], measure));
+        updateCursor();
       }
-      letters = next;
       areaView.ready(im, letters, windowsPlatform);
-    } catch (error) {
+    } catch {
       ocrFailed = true;
-      if (areaView.stop()) notice(error);
+      areaView.stop();
+      notice(t("pinOcrRetry"));
+    } finally {
+      recognizing = false;
+      updateCursor();
     }
   }
 }
@@ -829,6 +935,7 @@ addEventListener("DOMContentLoaded", async () => {
     if (label.startsWith("pin")) await pinView();
     else await editor();
     await reveal();
+    window.positionPinCopy?.();
   } catch (e) {
     console.error(e);
     await act("close");

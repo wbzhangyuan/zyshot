@@ -95,6 +95,8 @@ npx @tauri-apps/cli@2 build --bundles nsis --target x86_64-pc-windows-msvc -- --
 npx @tauri-apps/cli@2 build --bundles nsis --target aarch64-pc-windows-msvc -- --locked
 ```
 
+> macOS packaging builds an offline Tesseract fallback with CMake or uvx and bundles English and Simplified Chinese models. The first build downloads checksum-verified sources and models. OCR runs locally.
+>
 > To package with a persistent local signing certificate on macOS, set `ZYSHOT_SIGN_CERT` and `ZYSHOT_SIGN_IDENTITY` or place your certificate SHA-1 fingerprint in `~/Library/Application Support/io.github.wbzhangyuan.zyshot/signing.sha1`.
 
 ---

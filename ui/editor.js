@@ -121,17 +121,35 @@ async function editor() {
     selected = [],
     transient,
     ocrTimer,
+    ocrNoticeTimer,
     longImage = false,
     scale = 1;
   const hist = historyStack(),
     display = surface(W, H),
     ctx = display.getContext("2d"),
     bar = document.createElement("div"),
-    extra = document.createElement("div");
+    tools = document.createElement("div"),
+    textTools = document.createElement("div"),
+    extra = document.createElement("div"),
+    info = document.createElement("div"),
+    ocrNotice = document.createElement("span"),
+    dimensions = document.createElement("span"),
+    toolbarDimensions = document.createElement("span");
+  info.className = "capture-info";
+  dimensions.className = toolbarDimensions.className = "capture-size";
+  toolbarDimensions.hidden = true;
+  info.append(ocrNotice, dimensions);
+  ocrNotice.className = "ocr-notice";
+  ocrNotice.setAttribute("role", "status");
+  ocrNotice.hidden = true;
   main.className = "capture";
-  main.append(display, bar, extra);
+  main.append(display, bar, extra, info);
   let anchor = null;
   bar.className = "panel tools";
+  tools.className = "capture-tools";
+  textTools.className = "capture-text-tools";
+  textTools.hidden = true;
+  bar.append(tools, toolbarDimensions, textTools);
   extra.className = "panel options";
   let color = "#ef4035",
     size = 4,
@@ -189,6 +207,7 @@ async function editor() {
     bar.hidden = extra.hidden = true;
     ctx.save();
     if (!rect) {
+      info.hidden = true;
       ctx.fillStyle = "#08162a66";
       ctx.fillRect(0, 0, W, H);
       ctx.restore();
@@ -222,20 +241,27 @@ async function editor() {
         ctx.strokeRect(p.x - z, p.y - z, z * 2, z * 2);
       }
     }
-    ctx.fillStyle = "#16243b";
-    ctx.font = 13 / scale + "px sans-serif";
-    const sy = Math.max(0, y - 31 / scale),
-      sx = Math.min(x, W - 155 / scale);
-    ctx.fillRect(sx, sy, 155 / scale, 26 / scale);
-    ctx.fillStyle = "white";
-    ctx.fillText(w + " × " + h + " px", sx + 8 / scale, sy + 18 / scale);
     ctx.restore();
-    if (!drag && w && h && !activeLong) position();
+    position();
   }
   function position() {
-    const b = display.getBoundingClientRect();
-    bar.hidden = false;
-    extra.hidden = !extra.childElementCount;
+    info.hidden = !rect?.w || !rect.h || !!activeLong;
+    if (info.hidden) return;
+    const canvas = display.getBoundingClientRect();
+    dimensions.textContent = `${rect.w} × ${rect.h} px`;
+    if (!drag) {
+      bar.hidden = false;
+      extra.hidden = !extra.childElementCount;
+      toolbarDimensions.hidden = true;
+      positionTools(canvas);
+    }
+    if (!positionInfo(canvas) && !drag) {
+      toolbarDimensions.textContent = dimensions.textContent;
+      toolbarDimensions.hidden = false;
+      positionTools(canvas);
+    }
+  }
+  function positionTools(b) {
     const left = clamp(
         rect.x * scale + b.x,
         4,
@@ -250,6 +276,52 @@ async function editor() {
     extra.style.left =
       Math.min(left, innerWidth - extra.offsetWidth - 4) + "px";
     extra.style.top = y + bar.offsetHeight + 4 + "px";
+  }
+  function positionInfo(canvas) {
+    const gap = 8,
+      sy = canvas.height / H,
+      selection = {
+        x: canvas.x + rect.x * scale,
+        y: canvas.y + rect.y * sy,
+        w: rect.w * scale,
+        h: rect.h * sy,
+      };
+    const reserved = [selection];
+    for (const panel of [bar, extra]) {
+      if (panel.hidden) continue;
+      const { x, y, width, height } = panel.getBoundingClientRect();
+      reserved.push({ x, y, w: width, h: height });
+    }
+    info.style.width = "";
+    const compact = Math.ceil(info.getBoundingClientRect().width),
+      h = info.offsetHeight,
+      maxWidth = innerWidth - gap * 2,
+      wide = clamp(selection.w, compact, maxWidth),
+      left = clamp(selection.x, gap, innerWidth - wide - gap),
+      top = clamp(selection.y, gap, innerHeight - h - gap);
+    const column = reserved.filter((r) => r.x < left + wide && r.x + r.w > left);
+    const candidates = [
+      { x: left, y: Math.min(...column.map((r) => r.y)) - h - gap, w: wide },
+      { x: left, y: Math.max(...column.map((r) => r.y + r.h)) + gap, w: wide },
+      { x: selection.x + selection.w + gap, y: top, w: compact },
+      { x: selection.x - compact - gap, y: top, w: compact },
+    ];
+    const place = candidates.find(({ x, y, w }) =>
+      x >= gap && y >= gap && x + w <= innerWidth - gap && y + h <= innerHeight - gap &&
+      !reserved.some((r) => intersects({ x, y, w, h }, r)),
+    );
+    info.hidden = !place;
+    if (!place) return false;
+    info.style.left = place.x + "px";
+    info.style.top = place.y + "px";
+    info.style.width = place.w + "px";
+    return true;
+  }
+  function clearOcrNotice() {
+    clearTimeout(ocrNoticeTimer);
+    if (ocrNotice.hidden) return;
+    ocrNotice.hidden = true;
+    position();
   }
   function sized(l) {
     if (l.kind !== "T") return l;
@@ -269,18 +341,14 @@ async function editor() {
     const layer = hist.layers[active],
       kind = layer?.kind || tool;
     setIcon(areaBtn, "area", t(areaView.key));
-    for (const b of bar.querySelectorAll("[data-icon]")) {
+    for (const b of tools.querySelectorAll("[data-icon]")) {
       const on = b === areaBtn ? areaView.active : b.dataset.icon === kind;
       b.classList.toggle("active", on);
       if (on) b.setAttribute("aria-pressed", "true");
       else b.removeAttribute("aria-pressed");
     }
-    if (selected.length) {
-      icon(extra, "textCopy", copyText, "primary");
-      const text = textOf(selected);
-      if (hasEnglish(text))
-        icon(extra, "translate", (e) => translateSelection(text, e.currentTarget));
-    }
+    textTools.hidden = !selected.length;
+    translateText.hidden = !selected.length || !hasEnglish(textOf(selected));
     function style(change, done) {
       if (!layer) return;
       const next = hist.layers.slice();
@@ -368,6 +436,7 @@ async function editor() {
     letters = [];
     widths.clear();
     clearTimeout(ocrTimer);
+    clearOcrNotice();
     setIcon(retry, "OCR");
     retry.classList.remove("working");
   }
@@ -450,9 +519,12 @@ async function editor() {
           (e) => {
             areaView.stop();
             recognitionKey = null;
-            setIcon(retry, "OCR", t("retryOcr"));
+            setIcon(retry, "OCR", `${t("retryOcr")} · ${e}`);
             retry.classList.remove("working");
-            notice(e);
+            ocrNotice.textContent = String(e);
+            ocrNotice.hidden = false;
+            position();
+            ocrNoticeTimer = setTimeout(clearOcrNotice, 4500);
           },
         ),
       55,
@@ -613,7 +685,7 @@ async function editor() {
     else drag = { type: "move", p, old };
     if (drag.type === "select") selected = [letter];
     else if (
-      ["new", "edge", "move"].includes(drag.type) ||
+      ["new", "edge"].includes(drag.type) ||
       (drag.type === "draw" && mask({ kind: tool })) ||
       (drag.type === "layer" && mask(hist.layers[j]))
     )
@@ -651,12 +723,16 @@ async function editor() {
         rect.h = old.h;
       }
     }
-    if (type === "move")
-      rect = {
-        ...old,
-        x: clamp(old.x + dx, 0, W - old.w),
-        y: clamp(old.y + dy, 0, H - old.h),
-      };
+    if (type === "move") {
+      const x = clamp(old.x + dx, 0, W - old.w);
+      const y = clamp(old.y + dy, 0, H - old.h);
+      if (x !== rect.x || y !== rect.y) {
+        // A click while OCR is running leaves the current request in place.
+        if (!drag.moved) invalidate();
+        drag.moved = true;
+        rect = { ...old, x, y };
+      }
+    }
     if (type === "select") {
       const b = nearestChar(letters, p);
       if (b) selected = select(letters, letter, b);
@@ -733,10 +809,9 @@ async function editor() {
   async function copyText() {
     if (!selected.length) return;
     await act("text", textOf(selected));
-    notice(t("textCopied"));
   }
   async function exportImage(op) {
-    if (!rect || locked || drag || activeLong) return false;
+    if (!rect || locked || drag || activeLong || paused) return false;
     if (areaView.busy) {
       notice(t("areaWait"));
       return false;
@@ -745,6 +820,7 @@ async function editor() {
     locked = true;
     try {
       const bytes = await png(snapshot());
+      if (paused) return false;
       const origin = longImage ? anchor : rect;
       const result = await output(
         op,
@@ -783,21 +859,21 @@ async function editor() {
     controls();
     if (tool === "▧") notice(t("mosaicWarn"));
   }
-  const divider = () => bar.append(document.createElement("i"));
-  toolGroup(bar, ["□", "○"], t("groupShapes"), choose);
-  for (const k of ["↗", "①", "T"]) icon(bar, k, () => choose(k));
-  toolGroup(bar, ["▧", "■"], t("groupMask"), choose);
+  const divider = () => tools.append(document.createElement("i"));
+  toolGroup(tools, ["□", "○"], t("groupShapes"), choose);
+  for (const k of ["↗", "①", "T"]) icon(tools, k, () => choose(k));
+  toolGroup(tools, ["▧", "■"], t("groupMask"), choose);
   divider();
-  icon(bar, "↶", () => undo());
-  icon(bar, "↷", () => undo(true));
+  icon(tools, "↶", () => undo());
+  icon(tools, "↷", () => undo(true));
   divider();
-  const retry = icon(bar, "OCR", () => {
+  const retry = icon(tools, "OCR", () => {
     recognize(true);
     controls();
   });
   const areaView = areaTranslator(controls);
   window.stopAreaTranslation = areaView.stop;
-  const areaBtn = icon(bar, "area", () => {
+  const areaBtn = icon(tools, "area", () => {
     if (!rect || locked || drag || activeLong || paused) return;
     tool = "";
     active = -1;
@@ -805,34 +881,56 @@ async function editor() {
     if (!recognitionKey) recognize();
     return areaView.toggle();
   });
-  const scrollBtn = icon(bar, "scroll", scrollShot);
-  icon(bar, "pin", () => exportImage("pin"));
+  const scrollBtn = icon(tools, "scroll", scrollShot);
+  icon(tools, "pin", () => exportImage("pin"));
   divider();
-  icon(bar, "save", () => exportImage("save"));
-  icon(bar, "copy", () => exportImage("copy"), "primary");
+  icon(tools, "save", () => exportImage("save"));
+  icon(tools, "copy", () => exportImage("copy"), "primary");
+  const translateText = icon(textTools, "translate", (e) =>
+    translateSelection(textOf(selected), e.currentTarget),
+  );
+  icon(textTools, "textCopy", copyText, "primary");
   oncontextmenu = (e) => e.preventDefault();
   onkeyup = (e) => {
     if (e.code === "Space") space = false;
   };
+  function handleShotEscape() {
+    if (main.querySelector?.(".choices:not([hidden])")) {
+      document.dispatchEvent(new Event("dismissTools"));
+      return true;
+    }
+    if (document.querySelector?.(".translation")) {
+      dismissTranslation();
+      return true;
+    }
+    if (typing || dialog.open || locked) return false;
+    if (activeLong) {
+      activeLong.cancel();
+      return true;
+    }
+    if (drag) abortDrag();
+    else if (areaView.stop()) return true;
+    else if (selected.length || tool || active >= 0) {
+      selected = [];
+      active = -1;
+      tool = "";
+      controls();
+    } else cancelShot();
+    return true;
+  }
+  window.handleShotEscape = handleShotEscape;
   onkeydown = (e) => {
     if (translationKey(e)) return;
     if (typing || e.isComposing || dialog.open || locked || e.repeat) return;
     if (activeLong) {
-      if (e.key === "Escape") activeLong.cancel();
+      if (e.key === "Escape") handleShotEscape();
       if (e.key === "Enter") activeLong.finish();
       return;
     }
     const cmd = e.ctrlKey || e.metaKey,
       k = e.key.toLowerCase();
     if (k === "escape") {
-      if (drag) abortDrag();
-      else if (areaView.stop()) return;
-      else if (selected.length || tool || active >= 0) {
-        selected = [];
-        active = -1;
-        tool = "";
-        controls();
-      } else cancelShot();
+      handleShotEscape();
       return;
     }
     if (!rect || drag) return;
@@ -959,7 +1057,7 @@ async function editor() {
         notice(e);
         return;
       }
-      main.replaceChildren(display, bar, extra, ...menus);
+      main.replaceChildren(display, bar, extra, info, ...menus);
       if (done) {
         anchor = { x: r.x, y: r.y };
         im = current;
@@ -988,13 +1086,12 @@ async function editor() {
           .then(() => !closing && act("resize", next))
           .catch((error) => notice(error));
       }
-      const k = Math.min(
-        (panel[2] - 20 * ratio) / r.w,
-        (panel[3] - 108 * ratio) / current.height,
+      const view = scrollPreview(panel, ratio, r.w, current.height);
+      preview.width = view.w;
+      preview.height = view.h;
+      preview.getContext("2d").drawImage(
+        current, 0, view.y, r.w, view.visible, 0, 0, view.w, view.h,
       );
-      preview.width = Math.max(1, Math.round(r.w * k));
-      preview.height = Math.max(1, Math.round(current.height * k));
-      preview.getContext("2d").drawImage(current, 0, 0, preview.width, preview.height);
     }
     async function tick() {
       if (paused || running || dialog.open || activeLong !== session) return;

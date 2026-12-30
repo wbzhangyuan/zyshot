@@ -95,6 +95,8 @@ npx @tauri-apps/cli@2 build --bundles nsis --target x86_64-pc-windows-msvc -- --
 npx @tauri-apps/cli@2 build --bundles nsis --target aarch64-pc-windows-msvc -- --locked
 ```
 
+> macOS 打包使用 CMake 或 uvx 构建 Tesseract 备用引擎，并内置英语和简体中文识别模型。首次构建会下载经校验的源码与模型，文字识别在本地完成。
+>
 > 若使用本机固定签名证书，可通过 `ZYSHOT_SIGN_CERT` 与 `ZYSHOT_SIGN_IDENTITY` 环境变量或 `~/Library/Application Support/io.github.wbzhangyuan.zyshot/signing.sha1` 指定签名身份。
 
 ---

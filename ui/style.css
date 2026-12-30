@@ -191,6 +191,37 @@ dialog,
   padding: 9px 16px;
   pointer-events: none;
 }
+.capture-info {
+  position: fixed;
+  z-index: 8;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  color: white;
+  text-shadow: 0 1px 2px #071835, 0 0 4px #071835;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.capture-info .ocr-notice {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.capture-size {
+  flex: none;
+  margin-inline-start: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.capture .tools .capture-size {
+  padding-inline: 4px;
+  color: var(--muted);
+}
 dialog {
   padding: 20px;
   max-width: min(390px, 96vw);
@@ -244,6 +275,25 @@ textarea {
   height: 100vh;
   object-fit: contain;
   cursor: grab;
+}
+body:has(.pin-status) {
+  background: transparent;
+}
+.pin-status {
+  display: flex;
+  align-items: center;
+  width: 100vw;
+  height: 100vh;
+  padding-inline: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pin-status span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .panel.pin-copy {
   inset: 0;
@@ -313,6 +363,27 @@ textarea {
 .options {
   width: max-content;
   max-width: calc(100vw - 8px);
+}
+.capture .tools {
+  flex-wrap: nowrap;
+}
+.capture-tools,
+.capture-text-tools {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+}
+.capture-tools {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.capture-text-tools {
+  flex: none;
+}
+.tools:has(.capture-text-tools:not([hidden])) .capture-tools {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 .tools i {
   width: 1px;

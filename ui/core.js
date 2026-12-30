@@ -226,6 +226,7 @@ function scrollRows(pixels, w, h) {
   return {
     exact: rowHashes(pixels, w, h, false),
     coarse: rowHashes(pixels, w, h, true),
+    samples: scrollSamples(pixels, w, h),
   };
 }
 
@@ -256,8 +257,139 @@ function rowHashes(pixels, w, h, coarse) {
 function scrollMatch(before, after) {
   // ScreenCaptureKit can dither identical pixels between frames. Retry using
   // rounded brightness, keeping exact RGB for fine gradients and line art.
-  const exact = matchBands(before.exact, after.exact);
-  return exact ?? matchBands(before.coarse, after.coarse);
+  const match = matchBands(before.exact, after.exact) ??
+    matchBands(before.coarse, after.coarse);
+  if (match === 0) return 0;
+  if (match) return before.samples
+    ? alignScrollRows(before.samples, after.samples, 0, match.end, match.d)
+    : match;
+  const sampled = matchScrollSamples(before.samples, after.samples);
+  if (sampled) return sampled;
+  // A ticking counter can invalidate the same rows on every retry. Only
+  // classify a small, localized repaint as idle after trying real motion.
+  return localRepaint(before.coarse, after.coarse) ? 0 : null;
+}
+
+function localRepaint(before, after) {
+  const h = before[0].length;
+  let firstBand = -1, lastBand = -1, top = h, bottom = -1;
+  for (let band = 0; band < before.length; band++) {
+    for (let y = 0; y < h; y++) {
+      if (before[band][y] === after[band][y]) continue;
+      if (firstBand < 0) firstBand = band;
+      lastBand = band;
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+      if (bottom - top + 1 > Math.min(64, h / 8)) return false;
+    }
+  }
+  if (firstBand < 0) return false;
+  // A small label can cross a band boundary. For a wider status line,
+  // require distinctive, unchanged content both above and below it.
+  const span = lastBand - firstBand + 1;
+  if (span <= 2 && span < before.length) return true;
+  return before.some(rows =>
+    new Set(rows.subarray(0, top)).size >= 8 &&
+    new Set(rows.subarray(bottom + 1)).size >= 8
+  );
+}
+
+// A single antialiased pixel can change a whole row hash. Keep a small
+// luminance profile for matching text between fractional scroll positions.
+const sampleWidth = 48;
+function scrollSamples(pixels, w, h) {
+  if (w < sampleWidth) return null;
+  const margin = Math.min(32, Math.floor(w / 12));
+  const rows = new Uint8Array(h * sampleWidth);
+  for (let x = 0; x < sampleWidth; x++) {
+    const mid = margin + Math.floor(((x + 0.5) * (w - 2 * margin)) / sampleWidth);
+    for (let y = 0; y < h; y++) {
+      const k = (y * w + mid) * 4;
+      let sum = 0;
+      for (let j = k - 4; j <= k + 4; j += 4)
+        sum += pixels[j] + 2 * pixels[j + 1] + pixels[j + 2];
+      rows[y * sampleWidth + x] = Math.round(sum / 12);
+    }
+  }
+  return rows;
+}
+
+function matchScrollSamples(a, b) {
+  if (!a || !b) return null;
+  const n = sampleWidth, h = a.length / n;
+  let top = h, end = 0;
+  const anchors = [];
+  // Use changed edges spread across the viewport. Flat rows, a fixed sidebar
+  // and the stationary header/footer should not vote for a displacement.
+  const stride = Math.max(3, Math.ceil(h / 64));
+  for (let y = 0; y < h; y++) {
+    let change = 0, energy = 0;
+    for (let i = y * n; i < (y + 1) * n; i++) {
+      if (Math.abs(a[i] - b[i]) > 12) change++;
+      if (y >= 2 && y + 2 < h)
+        energy += (a[i + 2 * n] - a[i - 2 * n]) ** 2;
+    }
+    if (change < 2) continue;
+    top = Math.min(top, y);
+    end = y + 1;
+    if (energy < 2500) continue;
+    const last = anchors[anchors.length - 1];
+    if (!last || Math.floor(last.y / stride) !== Math.floor(y / stride))
+      anchors.push({ y, energy });
+    else if (energy > last.energy) Object.assign(last, { y, energy });
+  }
+  if (anchors.length < 6) return null;
+
+  // Compare signed vertical edges, including reverse and zero shifts as
+  // competitors. Penalize small overlaps and reject ambiguous repeated lines.
+  const limit = end - top - Math.max(16, Math.ceil((end - top) * 0.15));
+  let best = 0, d = 0;
+  const scores = [];
+  for (let delta = -limit; delta <= limit; delta++) {
+    let count = 0, sum = 0;
+    for (const { y, energy } of anchors) {
+      const target = y - delta;
+      if (target < Math.max(2, top) || target >= Math.min(h - 2, end)) continue;
+      let dot = 0, power = 0;
+      for (let i = y * n, j = target * n; i < (y + 1) * n; i++, j++) {
+        const v = b[j + 2 * n] - b[j - 2 * n];
+        dot += v * (a[i + 2 * n] - a[i - 2 * n]);
+        power += v * v;
+      }
+      sum += 2 * dot / (energy + power);
+      count++;
+    }
+    if (count < 6) continue;
+    const score = sum / count;
+    scores[delta + limit] = score;
+    if (score > best) {
+      best = score;
+      d = delta;
+    }
+  }
+  if (d <= 0 || best < 0.78 || scores[limit] >= best - 0.02) return null;
+  if (scores.some((s, i) => Math.abs(i - limit - d) > 2 && s >= best - 0.08))
+    return null;
+  // Resolve half-row ties consistently. Aligning the sharper frame to the
+  // blurred one in either direction must give opposite rounding errors.
+  return alignScrollRows(a, b, top, end, d);
+}
+
+function alignScrollRows(a, b, top, end, d) {
+  const n = sampleWidth;
+  let raw = 0, blendBefore = 0, blendAfter = 0, oppositeA = 0, oppositeB = 0;
+  for (let i = (top + 1) * n; i < (end - d - 1) * n; i++) {
+    const j = i + d * n;
+    raw += Math.abs(a[j] - b[i]);
+    blendBefore += Math.abs((a[j] + a[j - n]) / 2 - b[i]);
+    blendAfter += Math.abs((b[i] + b[i - n]) / 2 - a[j]);
+    oppositeA += Math.abs((a[j] + a[j + n]) / 2 - b[i]);
+    oppositeB += Math.abs((b[i] + b[i + n]) / 2 - a[j]);
+  }
+  const threshold = Math.min(raw, oppositeA, oppositeB) * 0.65;
+  if (blendBefore < threshold && blendBefore < blendAfter) d--;
+  else if (blendAfter < threshold && blendAfter < blendBefore) d++;
+  return d ? { d, end } : null;
 }
 
 function matchBands(before, after) {
@@ -348,6 +480,15 @@ function scrollPanel(r, W, H, scale, imageHeight) {
   }
   return [x, y, w, h];
 }
+// Keep the same horizontal scale as the image grows. Only the preview
+// is clipped; export and undo always operate on the full-resolution canvas.
+function scrollPreview(panel, ratio, width, height) {
+  const w = panel[2] - 20 * ratio, maxH = panel[3] - 108 * ratio;
+  const visible = Math.min(height, Math.max(1, Math.round(maxH * width / w)));
+  return { y: height - visible, visible, w: Math.round(w),
+    h: Math.max(1, Math.round(visible * w / width)) };
+}
+
 // Exactly one running task and one replaceable pending task per editor.
 // A stale task can finish its native call but cannot publish or start another tile.
 function ocrQueue() {
@@ -445,5 +586,6 @@ if (typeof module !== "undefined")
     historyStack,
     shift,
     scrollPanel,
+    scrollPreview,
     pinZoomSize,
   };

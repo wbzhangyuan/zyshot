@@ -110,6 +110,10 @@ def main():
     binary = package['name']
     if config['identifier'] != APP_ID or package['version'] != version:
         raise SystemExit('应用标识或版本与打包配置不一致')
+    runtime = Path(subprocess.check_output(
+        [sys.executable, str(ROOT / 'scripts/build-ocr-fallback.py'), '--arch', lipo_arch],
+        text=True, cwd=ROOT,
+    ).strip())
     build_cmd = ['cargo', 'build', '--release', '--offline', '--locked']
     if use_explicit_target:
         build_cmd.extend(['--target', rust_target])
@@ -117,7 +121,8 @@ def main():
     target = Path(meta['target_directory'])
     release = (target / rust_target / 'release') if use_explicit_target else (target / 'release')
     run('lipo', release / binary, '-verify_arch', lipo_arch)
-    run('lipo', release / 'zyshot-translate', '-verify_arch', lipo_arch)
+    for binary_name in ('zyshot-translate', 'zyshot-ocr'):
+        run('lipo', release / binary_name, '-verify_arch', lipo_arch)
     # 独立构建目录，保留旧包供升级验证，避免旧资源混入。
     stage = Path(tempfile.mkdtemp(prefix=f'macos-{arch}-{version}-', dir=target))
     volume = stage / 'volume'
@@ -125,8 +130,6 @@ def main():
     contents = app / 'Contents'
     (contents / 'MacOS').mkdir(parents=True)
     (contents / 'Resources').mkdir()
-    helper = contents / 'MacOS' / 'zyshot-translate'
-    shutil.copy(release / helper.name, helper)
     keychain_args = ['--keychain', keychain] if keychain else []
     if developer_id:
         sign_exec_args = ['--force', '--options', 'runtime', '--timestamp', *keychain_args]
@@ -134,8 +137,19 @@ def main():
     else:
         sign_exec_args = ['--timestamp=none']
         sign_dmg_args = ['--timestamp=none']
-    run('codesign', '--sign', sign_id, *sign_exec_args, helper)
-    run('codesign', '--verify', '--strict', helper)
+    for helper_name in ('zyshot-translate', 'zyshot-ocr', 'zyshot-ocr-fallback'):
+        helper = contents / 'MacOS' / helper_name
+        source = runtime / 'bin/tesseract' if helper_name == 'zyshot-ocr-fallback' else release / helper_name
+        shutil.copy(source, helper)
+        run('codesign', '--sign', sign_id, *sign_exec_args, helper)
+        run('codesign', '--verify', '--strict', helper)
+    resources = contents / 'Resources' / 'ocr-fallback'
+    tessdata = resources / 'tessdata'
+    (tessdata / 'configs').mkdir(parents=True)
+    for asset in ('eng.traineddata', 'chi_sim.traineddata', 'configs/tsv'):
+        shutil.copyfile(runtime / 'share/tessdata' / asset, tessdata / asset)
+    shutil.copyfile(runtime.parent / 'tesseract-5.5.1/LICENSE', resources / 'Tesseract-and-tessdata-LICENSE.txt')
+    shutil.copyfile(runtime.parent / 'leptonica-1.85.0/leptonica-license.txt', resources / 'Leptonica-LICENSE.txt')
     shutil.copy(release / binary, contents / 'MacOS' / binary)
     shutil.copy(ROOT / 'icons/icon.icns', contents / 'Resources/icon.icns')
     info = dict(CFBundleIdentifier=APP_ID, CFBundleName=name, CFBundleDisplayName=name,

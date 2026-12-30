@@ -1,6 +1,5 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
-#import <Vision/Vision.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
 static void *copyBytes(NSData *data, size_t *length) {
@@ -62,63 +61,174 @@ void *capture(uint32_t display, const int32_t *region, size_t *length) {
     return NULL;
  }
 }
-void *recognize(const void *p,size_t n,size_t *length) {
- @autoreleasepool {
-    NSData *input=[NSData dataWithBytesNoCopy:(void *)p length:n freeWhenDone:NO];
-    VNImageRequestHandler *handler=[[VNImageRequestHandler alloc] initWithData:input options:@{}];
-    VNRecognizeTextRequest *req=[VNRecognizeTextRequest new];
-    req.recognitionLevel=VNRequestTextRecognitionLevelAccurate;
-    req.recognitionLanguages=@[@"zh-Hans",@"en-US"];
-    req.usesLanguageCorrection=NO;
-    // A JavaScript timeout alone cannot stop Vision or release the image.
-    __weak VNRecognizeTextRequest *pending=req;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 28*NSEC_PER_SEC),
-                   dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{ [pending cancel]; });
-    if (![handler performRequests:@[req] error:nil]) return NULL;
-    NSMutableArray *rows=[NSMutableArray new];
-    for(VNRecognizedTextObservation *obs in req.results) {
-        @autoreleasepool {
-            VNRecognizedText *text=[obs topCandidates:1].firstObject;
-            NSString *s=text.string;
-            if(!s.length) continue;
-            CGRect r=obs.boundingBox;
-            NSUInteger len=s.length;
-            NSMutableArray *glyphs=[NSMutableArray arrayWithCapacity:len];
-            NSUInteger idx=0;
-            while(idx<len) {
-                unichar ch=[s characterAtIndex:idx];
-                NSUInteger step=1;
-                if(ch>=0xD800 && ch<=0xDBFF && idx+1<len) {
-                    unichar next=[s characterAtIndex:idx+1];
-                    if(next>=0xDC00 && next<=0xDFFF) step=2;
-                }
-                NSError *err=nil;
-                VNRectangleObservation *box=[text boundingBoxForRange:NSMakeRange(idx,step) error:&err];
-                CGRect cb=box ? box.boundingBox : CGRectZero;
-                if(box && cb.size.width>0 && cb.size.height>0) {
-                    [glyphs addObject:@[@(cb.origin.x),@(1-CGRectGetMaxY(cb)),@(cb.size.width),@(cb.size.height)]];
-                } else {
-                    [glyphs addObject:[NSNull null]];
-                }
-                idx+=step;
-            }
-            [rows addObject:@[s,@(r.origin.x),@(1-CGRectGetMaxY(r)),@(r.size.width),@(r.size.height),glyphs]];
+typedef void (*ChooseCallback)(void *ctx, const char *path);
+
+static void activateAppForShot(void);
+static void focusShotWindow(NSWindow *window);
+
+@interface ZYSaveSession : NSObject
+@property (nonatomic, strong) NSSavePanel *panel;
+@property (nonatomic, weak) NSWindow *parent;
+@property (nonatomic, strong) id closeObserver;
+@property (nonatomic, assign) ChooseCallback callback;
+@property (nonatomic, assign) void *ctx;
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) BOOL isShot;
+@end
+
+static NSMutableSet<ZYSaveSession *> *gSaveSessions = nil;
+
+@implementation ZYSaveSession
+- (BOOL)finishWithPath:(const char *)path {
+    if (self.finished) return NO;
+    self.finished = YES;
+    if (self.closeObserver) {
+        [NSNotificationCenter.defaultCenter removeObserver:self.closeObserver];
+        self.closeObserver = nil;
+    }
+    ChooseCallback cb = self.callback;
+    void *ctx = self.ctx;
+    self.callback = NULL;
+    self.ctx = NULL;
+    self.panel = nil;
+    [gSaveSessions removeObject:self];
+    if (cb) {
+        cb(ctx, path);
+    }
+    return YES;
+}
+
+- (void)cancel {
+    NSSavePanel *p = self.panel;
+    [self finishWithPath:NULL];
+    if (p) {
+        [p cancel:nil];
+    }
+}
+
+- (void)dealloc {
+    if (!self.finished) {
+        ChooseCallback cb = self.callback;
+        void *ctx = self.ctx;
+        self.callback = NULL;
+        self.ctx = NULL;
+        if (cb) {
+            cb(ctx, NULL);
         }
     }
-    return copyBytes([NSJSONSerialization dataWithJSONObject:rows options:0 error:nil],length);
- }
 }
-char *choose(const char *name) {
- @autoreleasepool {
-    __block char *out=NULL;
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        NSSavePanel *panel=[NSSavePanel savePanel];
-        panel.nameFieldStringValue=[NSString stringWithUTF8String:name];
-        panel.level=NSStatusWindowLevel+1;
-        if([panel runModal]==NSModalResponseOK)out=strdup(panel.URL.fileSystemRepresentation);
+@end
+
+void dismissSavePanels(bool shotsOnly) {
+    void (^apply)(void) = ^{
+        if (!gSaveSessions.count) return;
+        for (ZYSaveSession *session in gSaveSessions.allObjects) {
+            if (!shotsOnly || session.isShot) {
+                [session cancel];
+            }
+        }
+    };
+    if (NSThread.isMainThread) apply(); else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+void chooseAsync(const char *name, void *parentRaw, bool isShot, ChooseCallback callback, void *ctx) {
+    if (!callback) return;
+    NSString *fileName = name ? [NSString stringWithUTF8String:name] : @"";
+    if (!fileName) fileName = @"";
+    // Bridge parent synchronously when already on main thread so ARC tracks its lifetime safely.
+    __weak NSWindow *capturedWeakParent = (NSThread.isMainThread && parentRaw)
+        ? (__bridge NSWindow *)parentRaw
+        : nil;
+    void *fallbackRaw = NSThread.isMainThread ? NULL : parentRaw;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            if (!gSaveSessions) {
+                gSaveSessions = [NSMutableSet new];
+            }
+            NSWindow *parent = capturedWeakParent ?: (fallbackRaw ? (__bridge NSWindow *)fallbackRaw : nil);
+            if (parent && !parent.isVisible) {
+                callback(ctx, NULL);
+                return;
+            }
+            if (parent) {
+                for (ZYSaveSession *existing in gSaveSessions) {
+                    if (existing.parent == parent) {
+                        if (existing.panel) {
+                            activateAppForShot();
+                            [existing.panel makeKeyAndOrderFront:nil];
+                        }
+                        callback(ctx, NULL);
+                        return;
+                    }
+                }
+            }
+
+            NSSavePanel *panel = [NSSavePanel savePanel];
+            panel.nameFieldStringValue = fileName;
+            panel.canCreateDirectories = YES;
+            panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+
+            ZYSaveSession *session = [ZYSaveSession new];
+            session.panel = panel;
+            session.parent = parent;
+            session.callback = callback;
+            session.ctx = ctx;
+            session.isShot = isShot ? YES : NO;
+            [gSaveSessions addObject:session];
+
+            __weak ZYSaveSession *weakSession = session;
+            __weak NSWindow *weakParent = parent;
+
+            if (parent) {
+                session.closeObserver = [NSNotificationCenter.defaultCenter
+                    addObserverForName:NSWindowWillCloseNotification
+                                object:parent
+                                 queue:NSOperationQueue.mainQueue
+                            usingBlock:^(NSNotification *__unused n) {
+                    ZYSaveSession *s = weakSession;
+                    if (s) [s cancel];
+                }];
+            }
+
+            void (^onComplete)(NSModalResponse) = ^(NSModalResponse result) {
+                ZYSaveSession *s = weakSession;
+                const char *path = NULL;
+                if (result == NSModalResponseOK && panel.URL.isFileURL) {
+                    path = panel.URL.fileSystemRepresentation;
+                }
+                BOOL didFinish = s ? [s finishWithPath:path] : NO;
+                if (didFinish && isShot) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        NSWindow *w = weakParent;
+                        if (w && w.isVisible) {
+                            focusShotWindow(w);
+                        }
+                    });
+                }
+            };
+
+            activateAppForShot();
+
+            BOOL useSheet = isShot && parent
+                && !parent.attachedSheet
+                && NSWidth(parent.frame) >= 420.0
+                && NSHeight(parent.frame) >= 260.0;
+
+            if (useSheet) {
+                [parent makeKeyAndOrderFront:nil];
+                [panel beginSheetModalForWindow:parent completionHandler:onComplete];
+            } else {
+                NSWindowLevel targetLevel = NSModalPanelWindowLevel;
+                if (parent && parent.level >= targetLevel) {
+                    targetLevel = parent.level + 1;
+                }
+                panel.level = targetLevel;
+                [panel beginWithCompletionHandler:onComplete];
+                [panel makeKeyAndOrderFront:nil];
+            }
+        }
     });
-    return out;
- }
 }
 
 void setOverlay(void *raw, uint32_t display, int x,int y,int w,int h,bool pin){
@@ -157,7 +267,7 @@ void resizePin(void *raw, double width, double height, double anchorX, double an
 }
 
 // AppKit screen coordinates are in points even across displays with different scales.
-void showPinPanel(void *parent, void *panel, double right, double top, double bottom, double width, double height) {
+void showPinPanel(void *parent, void *panel, double right, double top, double bottom, double width, double height, bool outside) {
     NSWindow *pin = (__bridge NSWindow *)parent;
     NSWindow *bar = (__bridge NSWindow *)panel;
     void (^apply)(void) = ^{
@@ -174,7 +284,13 @@ void showPinPanel(void *parent, void *panel, double right, double top, double bo
         NSSize size = NSMakeSize(fmin(width, NSWidth(area)), fmin(height, NSHeight(area)));
         CGFloat x = end.x - size.width;
         CGFloat y = end.y - 6 - size.height;
-        if (y < NSMinY(area)) y = NSMaxY(pin.frame) - top + 6;
+        if (y < NSMinY(area)) {
+            y = NSMaxY(pin.frame) - top + 6;
+            if (outside && y + size.height > NSMaxY(area)) {
+                [bar orderOut:nil];
+                return;
+            }
+        }
         x = fmax(NSMinX(area), fmin(x, NSMaxX(area) - size.width));
         y = fmax(NSMinY(area), fmin(y, NSMaxY(area) - size.height));
         bar.animationBehavior = NSWindowAnimationBehaviorNone;
@@ -236,14 +352,50 @@ void startPinDrag(void *raw, double offsetX, double offsetY) {
     dispatch_async(dispatch_get_main_queue(), run);
 }
 
+// AppKit also posts screen-parameter notifications while the capture geometry
+// stays unchanged. Ignore those without suppressing real display changes.
+static NSDictionary *captureLayout(void) {
+    NSMutableDictionary *layout = [NSMutableDictionary dictionary];
+    for (NSScreen *screen in NSScreen.screens) {
+        NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+        if (!number) continue;
+        CGDirectDisplayID display = number.unsignedIntValue;
+        layout[number] = @[[NSValue valueWithRect:CGDisplayBounds(display)],
+                           @(screen.backingScaleFactor), @(CGDisplayRotation(display)),
+                           @(CGDisplayPixelsWide(display)), @(CGDisplayPixelsHigh(display))];
+    }
+    return [layout copy];
+}
+
 void watchSession(void (*notify)(int)){
     NSNotificationCenter *center=NSWorkspace.sharedWorkspace.notificationCenter;
     for(NSString *name in @[NSWorkspaceWillSleepNotification,NSWorkspaceScreensDidSleepNotification,NSWorkspaceSessionDidResignActiveNotification]){
-        [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *__unused n){notify(0);}];
+        [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *__unused n){
+            dismissSavePanels(false);
+            notify(0);
+        }];
     }
-    [NSDistributedNotificationCenter.defaultCenter addObserverForName:@"com.apple.screenIsLocked" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *__unused n){notify(0);}];
-    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *__unused n){notify(1);}];
+    [NSDistributedNotificationCenter.defaultCenter addObserverForName:@"com.apple.screenIsLocked" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *__unused n){
+        dismissSavePanels(false);
+        notify(0);
+    }];
+    __block NSDictionary *previous = captureLayout();
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *__unused n) {
+            NSDictionary *current = captureLayout();
+            if (current.count && [current isEqualToDictionary:previous]) return;
+            previous = current;
+            notify(1);
+        }];
 }
+
+typedef void (*ShotEscHandler)(void);
+
+static NSHashTable<NSWindow *> *gShotWindows = nil;
+static __weak NSWindow *gPreferredShotWindow = nil;
+static id gShotEscMonitor = nil;
+static ShotEscHandler gShotEscHandler = NULL;
+static BOOL gHandlingShotEsc = NO;
 
 static void activateAppForShot(void) {
 #pragma clang diagnostic push
@@ -252,21 +404,188 @@ static void activateAppForShot(void) {
 #pragma clang diagnostic pop
 }
 
+static NSView *findWebViewInView(NSView *view) {
+    if (!view) return nil;
+    Class wkClass = NSClassFromString(@"WKWebView");
+    if (wkClass && [view isKindOfClass:wkClass]) {
+        return view;
+    }
+    for (NSView *sub in view.subviews) {
+        NSView *found = findWebViewInView(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static BOOL isResponderInsideWebView(NSWindow *window, NSView *webView) {
+    if (!window || !webView) return NO;
+    NSResponder *fr = window.firstResponder;
+    if (fr == webView) return YES;
+    if ([fr isKindOfClass:[NSView class]]) {
+        return [(NSView *)fr isDescendantOf:webView];
+    }
+    return NO;
+}
+
+static void ensureShotWebViewFirstResponder(NSWindow *window) {
+    if (!window) return;
+    NSView *webView = findWebViewInView(window.contentView);
+    if (webView && !isResponderInsideWebView(window, webView)) {
+        [window makeFirstResponder:webView];
+    }
+}
+
+static void focusShotWindow(NSWindow *window) {
+    if (!window) return;
+    activateAppForShot();
+    [window makeKeyAndOrderFront:nil];
+    ensureShotWebViewFirstResponder(window);
+}
+
+static void registerShotWindow(NSWindow *window) {
+    if (!window) return;
+    if (!gShotWindows) {
+        gShotWindows = [NSHashTable weakObjectsHashTable];
+    }
+    [gShotWindows addObject:window];
+}
+
+static BOOL isActiveShotWindow(NSWindow *window) {
+    return window && window.isVisible && window.alphaValue > 0.0 && [gShotWindows containsObject:window];
+}
+
+static BOOL hasActiveShotWindow(void) {
+    if (!gShotWindows) return NO;
+    for (NSWindow *w in gShotWindows.allObjects) {
+        if (isActiveShotWindow(w)) return YES;
+    }
+    return NO;
+}
+
+static BOOL hasKeyShotWindow(void) {
+    return isActiveShotWindow(NSApp.keyWindow);
+}
+
+static NSWindow *preferredActiveShotWindow(void) {
+    NSWindow *kw = NSApp.keyWindow;
+    if (isActiveShotWindow(kw)) return kw;
+    NSWindow *pref = gPreferredShotWindow;
+    if (isActiveShotWindow(pref)) return pref;
+    NSPoint mouse = NSEvent.mouseLocation;
+    NSWindow *fallback = nil;
+    for (NSWindow *w in gShotWindows.allObjects) {
+        if (!isActiveShotWindow(w)) continue;
+        if (NSPointInRect(mouse, w.frame)) return w;
+        if (!fallback) fallback = w;
+    }
+    return fallback;
+}
+
+static BOOL shouldInterceptShotEscEvent(NSEvent *event) {
+    if (!event || event.type != NSEventTypeKeyDown) return NO;
+    if (event.keyCode != 53 || event.isARepeat) return NO;
+    NSEventModifierFlags mods = event.modifierFlags & (
+        NSEventModifierFlagCommand |
+        NSEventModifierFlagControl |
+        NSEventModifierFlagOption
+    );
+    if (mods != 0) return NO;
+    if (gSaveSessions.count > 0) return NO;
+    if (!hasActiveShotWindow()) return NO;
+
+    NSWindow *kw = NSApp.keyWindow;
+    if (isActiveShotWindow(kw)) {
+        NSView *webView = findWebViewInView(kw.contentView);
+        if (isResponderInsideWebView(kw, webView)) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static NSEvent *handleShotEscMonitorEvent(NSEvent *event) {
+    if (!shouldInterceptShotEscEvent(event)) {
+        return event;
+    }
+    if (gHandlingShotEsc) {
+        return nil;
+    }
+    ShotEscHandler handler = gShotEscHandler;
+    if (!handler) {
+        return event;
+    }
+    NSWindow *kw = NSApp.keyWindow;
+    if (kw && [kw isKindOfClass:[NSColorPanel class]]) {
+        [kw orderOut:nil];
+    }
+    NSWindow *target = preferredActiveShotWindow();
+    if (target) {
+        focusShotWindow(target);
+    }
+    gHandlingShotEsc = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            ShotEscHandler h = gShotEscHandler;
+            if (h && hasActiveShotWindow() && gSaveSessions.count == 0) {
+                h();
+            }
+        } @finally {
+            gHandlingShotEsc = NO;
+        }
+    });
+    return nil;
+}
+
+static void installShotEscMonitor(void) {
+    if (gShotEscMonitor) return;
+    gShotEscMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                            handler:^NSEvent * _Nullable(NSEvent *event) {
+        return handleShotEscMonitorEvent(event);
+    }];
+}
+
+static void removeShotEscMonitor(void) {
+    if (gShotEscMonitor) {
+        [NSEvent removeMonitor:gShotEscMonitor];
+        gShotEscMonitor = nil;
+    }
+    gHandlingShotEsc = NO;
+}
+
+void setShotEscHandler(ShotEscHandler handler) {
+    void (^apply)(void) = ^{
+        gShotEscHandler = handler;
+    };
+    if (NSThread.isMainThread) apply(); else dispatch_sync(dispatch_get_main_queue(), apply);
+}
+
 void revealFrame(void *raw, bool ready, bool shot) {
     NSWindow *window=(__bridge NSWindow *)raw;
     void (^apply)(void)=^{
         window.animationBehavior=NSWindowAnimationBehaviorNone;
         window.ignoresMouseEvents=!ready;
         window.alphaValue=ready ? 1 : 0;
+        if (shot) {
+            registerShotWindow(window);
+        }
         if (!ready) {
             [window orderFrontRegardless];
             return;
         }
         if (shot) {
-            [window makeKeyAndOrderFront:nil];
-            // Main window was ordered out in beginShotSession if not frontmost.
-            activateAppForShot();
-            if (NSPointInRect(NSEvent.mouseLocation, window.frame))
+            installShotEscMonitor();
+            BOOL hasCursor = NSPointInRect(NSEvent.mouseLocation, window.frame);
+            BOOL preferredActive = isActiveShotWindow(gPreferredShotWindow);
+            if (hasCursor || (!hasKeyShotWindow() && !preferredActive)) {
+                if (hasCursor) {
+                    gPreferredShotWindow = window;
+                }
+                // Main window was ordered out in beginShotSession if not frontmost.
+                focusShotWindow(window);
+            } else {
+                [window orderFrontRegardless];
+            }
+            if (hasCursor)
                 [NSCursor.crosshairCursor set];
         }
     };
@@ -289,6 +608,8 @@ void beginShotSession(void *mainRaw) {
         BOOL weAreFront = (front && front.processIdentifier == selfPid);
         BOOL wasHidden = NSApp.isHidden;
         gPrevApp = weAreFront ? nil : front;
+        gPreferredShotWindow = nil;
+        installShotEscMonitor();
         // Order out a background or Cmd+H-hidden main window before activating the shot overlay.
         if (mainRaw && (!weAreFront || wasHidden)) {
             NSWindow *mainWin = (__bridge NSWindow *)mainRaw;
@@ -303,14 +624,20 @@ void beginShotSession(void *mainRaw) {
 void focusShot(void *raw) {
     NSWindow *window=(__bridge NSWindow *)raw;
     void (^apply)(void)=^{
-        [window makeKeyAndOrderFront:nil];
-        activateAppForShot();
+        registerShotWindow(window);
+        gPreferredShotWindow = window;
+        installShotEscMonitor();
+        focusShotWindow(window);
     };
     if(NSThread.isMainThread)apply();else dispatch_sync(dispatch_get_main_queue(),apply);
 }
 
 void endShotSession(void) {
     void (^apply)(void)=^{
+        removeShotEscMonitor();
+        gPreferredShotWindow = nil;
+        [gShotWindows removeAllObjects];
+        dismissSavePanels(true);
         NSRunningApplication *prev = gPrevApp;
         gPrevApp = nil;
         if (prev && !prev.terminated) {

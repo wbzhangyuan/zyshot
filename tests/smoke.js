@@ -19,10 +19,10 @@ setTimeout(async () => {
       return;
     }
     if (label.startsWith("copy-pin")) {
-      const copy = $(".pin-copy button");
+      const copy = $('.pin-copy [data-icon="textCopy"]');
       check(copy && !$(".pin-copy").hidden, "pin copy button");
       check(
-        copy.dataset.icon === "copy" && copy.querySelector("svg") &&
+        copy.querySelector("svg") &&
           !copy.textContent && !copy.title && copy.ariaLabel === t("toolTextCopy"),
         "pin icon-only text copy",
       );
@@ -437,6 +437,13 @@ setTimeout(async () => {
         await sleep(50);
       }
       check(pinCanvas.style.cursor === "text", "pin OCR text hit");
+      let copied = false;
+      const runPinAction = window.pinMenuAction;
+      window.pinMenuAction = async (key) => {
+        const res = await runPinAction(key);
+        if (key === "toolTextCopy") copied = true;
+        return res;
+      };
       pinCanvas.onpointerdown(pinPt(probeX, probeY));
       pinCanvas.onpointermove(pinPt(probeX + 48, probeY + 8));
       pinCanvas.onpointerup(pinPt(probeX + 48, probeY + 8));
@@ -450,9 +457,12 @@ setTimeout(async () => {
         throw Error("copy panel visibility " + visible);
       }
       await waitCopy(true);
-      for (let i = 0; i < 100 && $("#tip").textContent !== t("textCopied"); i++)
-        await sleep(30);
-      check($("#tip").textContent === t("textCopied"), "floating copy click");
+      for (let i = 0; i < 100 && !copied; i++) await sleep(30);
+      window.pinMenuAction = runPinAction;
+      check(
+        copied && $("#tip").hidden && !$("#tip").textContent,
+        "floating copy click",
+      );
       await step("pin OCR select OK");
       const b0 = await act("bounds");
       check(b0.onScreen && b0.w > 0 && b0.h > 0, "pin initial bounds");
