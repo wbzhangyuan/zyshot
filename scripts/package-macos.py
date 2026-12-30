@@ -28,6 +28,31 @@ def text(*args):
     return subprocess.check_output(args, cwd=ROOT, stderr=subprocess.STDOUT, text=True)
 
 
+def build_artifacts(package_id, binary, rust_target=None):
+    cmd = ['cargo', 'build', '--release', '--offline', '--locked',
+           '--message-format=json-render-diagnostics']
+    if rust_target:
+        cmd.extend(['--target', rust_target])
+    output = subprocess.check_output(
+        cmd, cwd=ROOT, text=True, env={**os.environ, 'ZYSHOT_BUNDLE_MACOS': '1'},
+    )
+    executable = helper_dir = None
+    for line in output.splitlines():
+        if not line.startswith('{'):
+            continue
+        event = json.loads(line)
+        if event.get('package_id') != package_id:
+            continue
+        if event['reason'] == 'build-script-executed':
+            helper_dir = Path(event['out_dir'])
+        elif event['reason'] == 'compiler-artifact' and event.get('executable'):
+            if event['target']['name'] == binary:
+                executable = Path(event['executable'])
+    if executable is None or helper_dir is None:
+        raise SystemExit('Cargo did not report the application and its helper build directory.')
+    return executable, helper_dir
+
+
 def identity(adhoc=False, developer_id=False, keychain=None):
     if adhoc:
         return None
@@ -114,15 +139,13 @@ def main():
         [sys.executable, str(ROOT / 'scripts/build-ocr-fallback.py'), '--arch', lipo_arch],
         text=True, cwd=ROOT,
     ).strip())
-    build_cmd = ['cargo', 'build', '--release', '--offline', '--locked']
-    if use_explicit_target:
-        build_cmd.extend(['--target', rust_target])
-    run(*build_cmd)
+    executable, helper_dir = build_artifacts(
+        package['id'], binary, rust_target if use_explicit_target else None,
+    )
     target = Path(meta['target_directory'])
-    release = (target / rust_target / 'release') if use_explicit_target else (target / 'release')
-    run('lipo', release / binary, '-verify_arch', lipo_arch)
+    run('lipo', executable, '-verify_arch', lipo_arch)
     for binary_name in ('zyshot-translate', 'zyshot-ocr'):
-        run('lipo', release / binary_name, '-verify_arch', lipo_arch)
+        run('lipo', helper_dir / binary_name, '-verify_arch', lipo_arch)
     # 独立构建目录，保留旧包供升级验证，避免旧资源混入。
     stage = Path(tempfile.mkdtemp(prefix=f'macos-{arch}-{version}-', dir=target))
     volume = stage / 'volume'
@@ -139,7 +162,7 @@ def main():
         sign_dmg_args = ['--timestamp=none']
     for helper_name in ('zyshot-translate', 'zyshot-ocr', 'zyshot-ocr-fallback'):
         helper = contents / 'MacOS' / helper_name
-        source = runtime / 'bin/tesseract' if helper_name == 'zyshot-ocr-fallback' else release / helper_name
+        source = runtime / 'bin/tesseract' if helper_name == 'zyshot-ocr-fallback' else helper_dir / helper_name
         shutil.copy(source, helper)
         run('codesign', '--sign', sign_id, *sign_exec_args, helper)
         run('codesign', '--verify', '--strict', helper)
@@ -150,7 +173,7 @@ def main():
         shutil.copyfile(runtime / 'share/tessdata' / asset, tessdata / asset)
     shutil.copyfile(runtime.parent / 'tesseract-5.5.1/LICENSE', resources / 'Tesseract-and-tessdata-LICENSE.txt')
     shutil.copyfile(runtime.parent / 'leptonica-1.85.0/leptonica-license.txt', resources / 'Leptonica-LICENSE.txt')
-    shutil.copy(release / binary, contents / 'MacOS' / binary)
+    shutil.copy(executable, contents / 'MacOS' / binary)
     shutil.copy(ROOT / 'icons/icon.icns', contents / 'Resources/icon.icns')
     info = dict(CFBundleIdentifier=APP_ID, CFBundleName=name, CFBundleDisplayName=name,
                 CFBundleExecutable=binary, CFBundleIconFile='icon.icns',

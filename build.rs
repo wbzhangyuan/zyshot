@@ -8,12 +8,11 @@ fn main() {
         };
         let swift_target = format!("{swift_arch}-apple-macos14.0");
         let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-        let profile_dir = dir
-            .ancestors()
-            .find(|p| p.file_name().is_some_and(|n| n == "build"))
-            .and_then(|p| p.parent())
-            .expect("resolve cargo profile dir from OUT_DIR");
-        let helper = profile_dir.join("zyshot-translate");
+        println!("cargo:rerun-if-env-changed=ZYSHOT_BUNDLE_MACOS");
+        if std::env::var_os("ZYSHOT_BUNDLE_MACOS").is_none() {
+            println!("cargo:rustc-env=ZYSHOT_DEV_HELPERS={}", dir.display());
+        }
+        let helper = dir.join("zyshot-translate");
         assert!(std::process::Command::new("swiftc")
             .args([
                 "-parse-as-library",
@@ -53,7 +52,7 @@ fn main() {
                 "src/ocr.m",
                 "-o",
             ])
-            .arg(profile_dir.join("zyshot-ocr"))
+            .arg(dir.join("zyshot-ocr"))
             .status()
             .expect("build OCR helper")
             .success());

@@ -138,12 +138,9 @@ pub(crate) fn execute(mut cmd: Command, input: Option<&str>, timeout: u64) -> Re
 
 #[cfg(target_os = "macos")]
 fn apple_command() -> Result<Command> {
-    let exe = std::env::current_exe().map_err(|_| "engineError")?;
-    let mut dir = exe.parent().ok_or("engineError")?;
-    if cfg!(test) && dir.ends_with("deps") {
-        dir = dir.parent().unwrap()
-    }
-    Ok(Command::new(dir.join("zyshot-translate")))
+    super::os::helper_path("zyshot-translate")
+        .map(Command::new)
+        .map_err(|_| "engineError")
 }
 
 #[cfg(target_os = "macos")]

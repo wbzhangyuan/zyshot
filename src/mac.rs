@@ -127,12 +127,20 @@ fn ocr_binary_dir() -> std::io::Result<PathBuf> {
     Ok(dir.to_path_buf())
 }
 
+pub(crate) fn helper_path(name: &str) -> std::io::Result<PathBuf> {
+    let bin = ocr_binary_dir()?;
+    // Bundles carry their helpers next to the executable. A Cargo build
+    // uses its build script's output directory, which may be on another path.
+    if !bin.ends_with("Contents/MacOS") {
+        if let Some(dir) = option_env!("ZYSHOT_DEV_HELPERS") {
+            return Ok(PathBuf::from(dir).join(name));
+        }
+    }
+    Ok(bin.join(name))
+}
+
 pub(crate) fn ocr_in_fresh_process(p: &[u8], started: Instant) -> std::io::Result<Option<String>> {
-    run_ocr_process(
-        Command::new(ocr_binary_dir()?.join("zyshot-ocr")),
-        p,
-        started,
-    )
+    run_ocr_process(Command::new(helper_path("zyshot-ocr")?), p, started)
 }
 
 fn tesseract_paths() -> Option<(PathBuf, PathBuf)> {
